@@ -9,6 +9,12 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
 
 终点是「能部署 + 契约可交付」，不是「已上线」。
 
+**当前状态（2026-11-30）**：12 张票已闭。服务已实现（`cfsolve-server`，352 测试、clippy 干净、
+镜像 149.5 MiB），契约已定稿（`docs/api/API.md` + 由类型生成的 `openapi.yaml`），harness 可跑
+（`examples/acceptance_harness.rs`），指标与告警口径已定并实现。
+**只剩 06b**：用**住宅代理**对真实 `shield.lionairthai.com` 跑一次，验证「CF 是否重放原始 **POST**」。
+这是全图唯一一个 agent 做不了的假设，也是「能不能替代 tokenfive」的唯一硬证据。
+
 ## Notes
 
 **领域**：Cloudflare 的「token 版盾」与「cookie 版盾」在调用方有既定叫法，见
@@ -163,6 +169,9 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
 
 - 多副本下「同 proxy 串行」失效——契约只承诺**同一副本内**串行；届时是按 proxy 做一致性路由，
   还是明确放弃，等部署形态定了才有答案。
+- 06b 的结论会把两件事之一带进来：(a) 若 CF 确实重放原始 POST，`page` 就是可用交付物，契约不用改；
+  (b) 若没有，`page` 只能当「提交回执」用，调用方仍须自己拿 `?verify=`——那要在
+  `docs/api/API.md` 的调用方接入约束里加一段，并重新考虑 `/clearance/from-response` 的价值主张。
 
 ## Out of scope
 
