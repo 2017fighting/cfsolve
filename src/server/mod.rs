@@ -1,16 +1,18 @@
 //! The HTTP service: `cfsolve-server`.
 //!
-//! Five routes on axum. A solve request passes, in order: routing, authentication, the body
+//! Seven routes on axum. A solve request passes, in order: routing, authentication, the body
 //! limit, JSON parsing, field semantics, then the queue for its proxy, then the solver. That
 //! order is fixed so a full queue never hides a wrong token. The service keeps no state between
 //! requests: each solve has its own client and cookies, and its proxy and profile come from the
 //! request.
 
+mod artifacts;
 mod config;
 mod error_map;
 mod gate;
 mod handlers;
 pub mod logging;
+mod metrics;
 mod observe;
 mod profiles;
 mod proxy;
@@ -34,6 +36,7 @@ pub use config::{Config, Invalid, PROXY_ENV, clear_proxy_env, from_env};
 pub use error_map::{ApiError, Endpoint};
 pub use gate::{Gate, Reject, Waited};
 pub use logging::{REQUEST_ID, REQUEST_ID_MAX, request_id};
+pub use metrics::Metrics;
 pub use observe::{Build, Observe};
 pub use profiles::{LoadError, Profiles};
 pub use proxy::Proxy;
@@ -92,6 +95,9 @@ pub struct Server {
     pub mean: Arc<MeanSolve>,
     /// Solves cancelled by a timeout, still finishing in the background.
     pub cancelled: AtomicU64,
+    /// The `/metrics` counters. A scrape reads the gate and the build as well, so this holds
+    /// only what the process has to remember.
+    pub metrics: Arc<Metrics>,
 }
 
 impl Server {
@@ -110,6 +116,7 @@ impl Server {
             build: Arc::new(Build::new()),
             mean: Arc::default(),
             cancelled: AtomicU64::new(0),
+            metrics: Arc::new(Metrics::new()),
         })
     }
 }
@@ -121,6 +128,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/", get(handlers::index))
         .route("/health", get(handlers::health))
         .route("/ready", get(handlers::ready))
+        .route("/metrics", get(handlers::metrics))
         .route("/turnstile", post(handlers::turnstile))
         .route("/clearance", post(handlers::clearance))
         .route("/clearance/from-response", post(handlers::from_response))
@@ -208,11 +216,12 @@ async fn request_id_layer(mut request: Request, next: Next) -> Response {
 #[derive(Clone, Debug)]
 pub struct RequestId(pub String);
 
-/// The authentication layer. `/health` and `/ready` are exempt, since probes cannot carry a
-/// token. The comparison is constant time in the configured token's length.
+/// The authentication layer. `/health`, `/ready`, and `/metrics` are exempt: probes and the
+/// scraper cannot carry a token. The comparison is constant time in the configured token's
+/// length.
 async fn authenticate(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    if path == "/health" || path == "/ready" {
+    if path == "/health" || path == "/ready" || path == "/metrics" {
         return next.run(request).await;
     }
     let Some(expected) = server.config.token.as_deref() else {
@@ -239,7 +248,7 @@ async fn authenticate(State(server): State<Arc<Server>>, request: Request, next:
             "a bearer token is required",
         );
         error.details.request_id = id;
-        let mut response = error.into_response();
+        let mut response = error.into_counted(&server);
         response.headers_mut().insert(
             axum::http::header::WWW_AUTHENTICATE,
             HeaderValue::from_static("Bearer"),
@@ -250,7 +259,7 @@ async fn authenticate(State(server): State<Arc<Server>>, request: Request, next:
 }
 
 /// The error for an unknown path or wrong method, as JSON with the request id.
-async fn fallback(request: Request) -> Response {
+async fn fallback(State(server): State<Arc<Server>>, request: Request) -> Response {
     let path = request.uri().path().to_owned();
     let allowed = allowed_methods(&path);
     let method = !allowed.is_empty();
@@ -275,7 +284,7 @@ async fn fallback(request: Request) -> Response {
         .extensions()
         .get::<RequestId>()
         .map_or_else(logging::new_request_id, |id| id.0.clone());
-    let mut response = error.into_response();
+    let mut response = error.into_counted(&server);
     if method {
         response.headers_mut().insert(
             axum::http::header::ALLOW,
@@ -288,7 +297,7 @@ async fn fallback(request: Request) -> Response {
 /// The methods each known path takes, for `Allow`.
 fn allowed_methods(path: &str) -> &'static [&'static str] {
     match path {
-        "/" | "/health" | "/ready" => &["GET"],
+        "/" | "/health" | "/ready" | "/metrics" => &["GET"],
         "/turnstile" | "/clearance" | "/clearance/from-response" => &["POST"],
         _ => &[],
     }
@@ -312,6 +321,13 @@ impl IntoResponse for ApiError {
 }
 
 impl ApiError {
+    /// The error as the caller receives it, and counted in `error_total{code}`. Every error
+    /// response goes through here, so the metric's total is the number of errors answered.
+    pub(crate) fn into_counted(self, server: &Server) -> Response {
+        server.metrics.error(self.code);
+        self.into_response()
+    }
+
     /// `Retry-After` in seconds for the queue refusals and shutdown: the time for the queue
     /// ahead to drain at the recent solve time, clamped to a minute.
     #[must_use]
@@ -378,7 +394,14 @@ mod tests {
 
     /// A server over the tracked profiles with the given token, bound to nothing.
     pub(super) fn server(token: Option<&str>) -> Arc<Server> {
-        let mut config = Config {
+        let mut config = config();
+        config.token = token.filter(|token| !token.is_empty()).map(str::to_owned);
+        assemble(config)
+    }
+
+    /// The test configuration: one slot, one waiter, no token, no capture.
+    pub(super) fn config() -> Config {
+        Config {
             host: "127.0.0.1".into(),
             port: 0,
             default_profile: "safari-26-ios".into(),
@@ -388,8 +411,13 @@ mod tests {
             solve_timeout: Duration::from_secs(60),
             log_level: "info".into(),
             token: None,
-        };
-        config.token = token.filter(|token| !token.is_empty()).map(str::to_owned);
+            debug_artifacts_dir: None,
+            debug_artifacts_keep: 20,
+        }
+    }
+
+    /// A server over the tracked profiles.
+    pub(super) fn assemble(config: Config) -> Arc<Server> {
         Server::new(
             config,
             Profiles::load(
@@ -807,5 +835,160 @@ mod tests {
         assert_eq!(mean.ms(), 8_000, "half of 12 s and 4 s");
         mean.record(4_000);
         assert_eq!(mean.ms(), 6_000);
+    }
+
+    /// `GET /metrics` answers text, not JSON, carries the nine series, and needs no token — a
+    /// scraper cannot send one.
+    #[tokio::test]
+    async fn the_metrics_endpoint_answers_text() {
+        let server = server(Some("secret"));
+        let response = router(Arc::clone(&server))
+            .oneshot(HttpRequest::get("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/plain; version=0.0.4; charset=utf-8"
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        for name in [
+            "solve_total",
+            "solve_duration_seconds",
+            "queue_depth",
+            "inflight",
+            "cancelled_inflight",
+            "retry_total",
+            "error_total",
+            "upstream_build_info",
+            "solve_batch_failures_total",
+        ] {
+            assert!(text.contains(&format!("# TYPE {name} ")), "{name}");
+            assert!(text.contains(&format!("# HELP {name} ")), "{name}");
+        }
+        // Not JSON: nothing here is a brace-delimited document.
+        assert!(!text.trim_start().starts_with('{'), "{text}");
+        // No build has been observed yet, so its sample line is absent rather than empty.
+        assert!(!text.contains("upstream_build_info{build=\"\"}"));
+        // The gauges are the ones `/ready` answers from.
+        assert!(text.contains("\nqueue_depth 0\n"), "{text}");
+        assert!(text.contains("\ninflight 0\n"), "{text}");
+    }
+
+    /// Every error the router answers is in `error_total`, with the code the caller received.
+    #[tokio::test]
+    async fn answered_errors_are_counted_by_code() {
+        let unguarded = server(None);
+        for _ in 0..2 {
+            router(Arc::clone(&unguarded))
+                .oneshot(HttpRequest::get("/nope").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+        }
+        router(Arc::clone(&unguarded))
+            .oneshot(HttpRequest::get("/turnstile").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let guarded = server(Some("secret"));
+        router(Arc::clone(&guarded))
+            .oneshot(HttpRequest::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let scrape = |server: Arc<Server>| async move {
+            let response = router(server)
+                .oneshot(HttpRequest::get("/metrics").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            String::from_utf8(body.to_vec()).unwrap()
+        };
+        let text = scrape(Arc::clone(&unguarded)).await;
+        assert!(text.contains("error_total{code=\"not_found\"} 2"), "{text}");
+        assert!(
+            text.contains("error_total{code=\"method_not_allowed\"} 1"),
+            "{text}"
+        );
+        assert!(text.contains("error_total{code=\"unauthorized\"} 0"));
+        let text = scrape(guarded).await;
+        assert!(
+            text.contains("error_total{code=\"unauthorized\"} 1"),
+            "{text}"
+        );
+    }
+
+    /// `debug: true` needs the deployment's capture directory. Without one the request is
+    /// refused and the refusal names the field; with one it passes, on all three
+    /// endpoints.
+    #[tokio::test]
+    async fn debug_needs_the_capture_directory() {
+        let url = "\"url\":\"https://a.example/\"";
+        let plain = server(None);
+        let (status, json) = body_json(
+            post(
+                &plain,
+                "/turnstile",
+                &format!(
+                    "{{{url},\"proxy\":\"direct\",\"page_source\":\"blank\",\"sitekey\":\"0x4AAAAAAAA\",\"debug\":true}}"
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status.as_u16(), 400);
+        assert_eq!(json["error"]["code"], "invalid_request");
+        assert_eq!(json["error"]["details"]["field"], "debug");
+        assert_eq!(json["error"]["retryable"], false);
+        // The consumed endpoint reads the same field, through the shared flat struct.
+        let (status, json) = body_json(
+            post(
+                &plain,
+                "/clearance/from-response",
+                &format!(
+                    "{{{url},\"html\":\"<html></html>\",\"set_cookies\":[],\"proxy\":\"direct\",\"debug\":true}}"
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status.as_u16(), 400);
+        assert_eq!(json["error"]["details"]["field"], "debug");
+        // The proxy is still validated first, because a wrong proxy is the more useful answer.
+        let (status, json) =
+            body_json(post(&plain, "/turnstile", &format!("{{{url},\"debug\":true}}")).await).await;
+        assert_eq!(status.as_u16(), 400);
+        assert_eq!(json["error"]["code"], "proxy_required");
+        // With a directory configured the same request passes that check: the refusal that
+        // follows is the next missing field, which is the proof it went through.
+        let mut config = config();
+        config.debug_artifacts_dir = Some(std::env::temp_dir());
+        let capturing = assemble(config);
+        let (status, json) = body_json(
+            post(
+                &capturing,
+                "/turnstile",
+                &format!("{{{url},\"proxy\":\"direct\",\"page_source\":\"blank\",\"debug\":true}}"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status.as_u16(), 400);
+        assert_eq!(json["error"]["code"], "invalid_request");
+        assert_eq!(json["error"]["details"]["field"], "sitekey");
+        // `debug: false`, and a request that omits it, behave the same on a server with no
+        // directory: neither is refused for `debug`.
+        let (status, json) = body_json(
+            post(
+                &plain,
+                "/turnstile",
+                &format!(
+                    "{{{url},\"proxy\":\"direct\",\"page_source\":\"blank\",\"debug\":false}}"
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status.as_u16(), 400);
+        assert_eq!(json["error"]["details"]["field"], "sitekey");
     }
 }

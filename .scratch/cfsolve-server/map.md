@@ -141,6 +141,23 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
   没变」（500 `internal_error`，`retryable: true`，服务内部再试 1 次）——库里加 `Error::Analysis` +
   错误链上的 `AnalysisFailed` 标记（不靠 message 前缀），服务里拿本次观测到的 build 与「最近一次
   成功 solve 的 build」比，无参照按 `internal_error`；重试门槛 15 s → 8 s（06a 实测每轮 9–14 s）。
+  落地：`cf_build` 冷启动为 `null` 是**契约行为**（本副本某次 solve 走到 loader 才有值），真缺口是
+  09 之前没把 loader 的 build 转给请求内的 `Observe`，修好后 `/metrics` 的
+  `upstream_build_info{build}` 与 `GET /` 的 `cf_build` 一起有了真值。
+- [落地 07b：/metrics 端点与按请求 debug 产物](issues/10-task-metrics-and-debug-artifacts.md):
+  `GET /metrics`（`src/server/metrics.rs`）同端口、不鉴权、手写 exposition、`text/plain; version=0.0.4`；
+  九个指标里三个是**读**不是**存**——`queue_depth`/`inflight`/`cancelled_inflight` 与 `/ready` 走同一个
+  `metrics::gauges(&server)`（`Gate` 的 `queued`/`held` 原子量 + `Server.cancelled`），所以 scrape 与探针
+  不可能不一致（实测并发时两边都报 `inflight 1`）；`upstream_build_info{build}` 没观测到 build 时**只留
+  HELP/TYPE、不出样本行**；`solve_batch_failures_total` 用 100 ms 窗口（`Mutex<Option<Window>>`），只在
+  「第二个**被答复的** `upstream_unreachable` 落进同一窗口」时 +1，注释写明它只喂计数器、不参与任何
+  响应/重试/准入（ADR-0002 的边界）。`error_total{code}` 的列数 = `ErrorCode::ALL.len()`、下标走新增的
+  `ErrorCode::index()`，测试遍历枚举保证标签值域 = 枚举。`debug: true` 是 `SolveFields` 上的新公共字段，
+  配了 `DEBUG_ARTIFACTS_DIR` 才落盘（`src/server/artifacts.rs`，`Sink` 实现，token/clearance 不脱敏但日志
+  仍不出现），没配则 `400 invalid_request` + `details.field: "debug"`；环形保留按 `.done` 里的**完成时间**、
+  只数**已标记**的目录，所以还在写的请求不在保留集里、不会被删（`DEBUG_ARTIFACTS_KEEP` 默认 20、
+  1–1000 越界拒启）。顺手修了 `src/contract/openapi.rs` 的两个生成器缺陷（定义被 `$ref` 覆盖、`#/$defs/`
+  前缀不匹配 `#/components/schemas/`），`openapi.yaml` 才真的带上请求字段。
 
 ## Not yet specified
 

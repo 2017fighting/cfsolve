@@ -54,12 +54,20 @@ pub fn openapi() -> serde_json::Value {
     ] {
         schemas.push((name.to_owned(), schema));
     }
-    // The generator collects nested types under their Rust names as it goes; the named
-    // ones above are set aside so they are inserted under the documented names.
+    // The generator collects nested types under their Rust names as it goes; the named ones
+    // above are set aside so they are inserted under the documented names. `subschema_for`
+    // returns the *reference* the generator collected, not the definition, so the definition
+    // already under that name wins: publishing the reference would leave the document with no
+    // field list for any of the documented types.
     let mut components = generator.take_definitions(true);
     for (name, schema) in schemas {
-        components.insert(name, schema.to_value());
+        if !components.contains_key(&name) {
+            components.insert(name, schema.to_value());
+        }
     }
+    // The generator spells references `#/$defs/Name`; this document publishes the definitions
+    // under `#/components/schemas/Name`, so the prefix has to move or every `$ref` dangles.
+    let components = rewrite_refs(serde_json::Value::Object(components));
 
     let reference = |name: &str| json!({"$ref": format!("#/components/schemas/{name}")});
     let body = |name: &str| {
@@ -147,4 +155,28 @@ pub fn openapi() -> serde_json::Value {
             "schemas": components,
         }
     })
+}
+
+/// Moves every `$ref` from the generator's `#/$defs/` to this document's
+/// `#/components/schemas/`, recursively, so a component reference resolves.
+fn rewrite_refs(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.into_iter()
+                .map(|(key, value)| {
+                    let value = match (key.as_str(), value) {
+                        ("$ref", serde_json::Value::String(text)) => serde_json::Value::String(
+                            text.replacen("#/$defs/", "#/components/schemas/", 1),
+                        ),
+                        (_, value) => rewrite_refs(value),
+                    };
+                    (key, value)
+                })
+                .collect(),
+        ),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(rewrite_refs).collect())
+        }
+        other => other,
+    }
 }

@@ -84,4 +84,17 @@ impl ErrorCode {
         Self::ShuttingDown,
         Self::SolveTimeout,
     ];
+
+    /// This code's position in [`ALL`](Self::ALL).
+    ///
+    /// For tables that hold one value per code — `error_total{code}` on `/metrics` — this is
+    /// how the domain stays equal to the enum: the index is looked up in `ALL`, so a variant
+    /// that is missing there cannot silently get a bucket of its own.
+    #[must_use]
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|code| *code == self)
+            .expect("every code is in ALL")
+    }
 }

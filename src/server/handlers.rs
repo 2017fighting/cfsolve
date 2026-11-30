@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::{FromRequest, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use url::Url;
 use wreq::StatusCode as Status;
@@ -38,6 +38,10 @@ const MAX_TIMEOUT_MS: u32 = 180_000;
 
 /// The largest `page.html`, in characters.
 pub(super) const HTML_LIMIT: usize = 2 << 20;
+
+/// The `Content-Type` of `/metrics`. The exposition format is text; a scraper reads it, not a
+/// JSON client.
+pub(super) const METRICS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// What the solver is asked to do.
 enum Input {
@@ -66,6 +70,11 @@ impl IntoResponse for Rejected {
     fn into_response(self) -> Response {
         (*self.0).into_response()
     }
+}
+
+/// Answers a request refused before validation, counted in `error_total` like every other error.
+fn refuse(server: &Server, rejected: Rejected) -> Response {
+    (*rejected.0).into_counted(server)
 }
 
 /// Runs one attempt of the input through the browser.
@@ -119,11 +128,14 @@ pub(crate) async fn health() -> Response {
 /// `GET /ready`: 200 when a profile loaded, 503 otherwise, with the same body.
 pub(crate) async fn ready(State(server): State<Arc<Server>>) -> Response {
     let loaded = server.profiles.infos().len();
+    // The same reads `/metrics` exposes as gauges, through one function: the readiness body and
+    // the scrape cannot disagree about the queue.
+    let gauges = super::metrics::gauges(&server);
     let body = ReadyResponse {
         ready: loaded > 0,
         profiles_loaded: loaded,
-        queue_depth: server.gate.queue_depth(),
-        inflight: server.gate.inflight(),
+        queue_depth: gauges.queue_depth,
+        inflight: gauges.inflight,
     };
     let status = if loaded > 0 {
         StatusCode::OK
@@ -131,6 +143,23 @@ pub(crate) async fn ready(State(server): State<Arc<Server>>) -> Response {
         StatusCode::SERVICE_UNAVAILABLE
     };
     (status, Json(body)).into_response()
+}
+
+/// `GET /metrics`: the nine series in Prometheus text exposition format.
+///
+/// Same port and same exemption from authentication as `/health`: a scraper carries no token.
+/// The gauges are read from the gate and the cancellation count as the scrape runs; nothing
+/// here is stored twice.
+pub(crate) async fn metrics(State(server): State<Arc<Server>>) -> Response {
+    let body = server.metrics.render(&server);
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static(METRICS_CONTENT_TYPE),
+        )],
+        body,
+    )
+        .into_response()
 }
 
 /// The common fields of a solve request, read once for all three endpoints.
@@ -145,7 +174,7 @@ pub(crate) async fn turnstile(State(server): State<Arc<Server>>, request: Reques
     let request_id = request_id_of(&request);
     let body: TurnstileRequest = match read_json(request).await {
         Ok(body) => body,
-        Err(rejected) => return rejected.into_response(),
+        Err(rejected) => return refuse(&server, rejected),
     };
     let TurnstileRequest {
         url,
@@ -211,7 +240,7 @@ pub(crate) async fn clearance(State(server): State<Arc<Server>>, request: Reques
     let request_id = request_id_of(&request);
     let body: ClearanceRequest = match read_json(request).await {
         Ok(body) => body,
-        Err(rejected) => return rejected.into_response(),
+        Err(rejected) => return refuse(&server, rejected),
     };
     let ClearanceRequest {
         url,
@@ -231,7 +260,7 @@ pub(crate) async fn from_response(State(server): State<Arc<Server>>, request: Re
     let request_id = request_id_of(&request);
     let body: FromResponseRequest = match read_json(request).await {
         Ok(body) => body,
-        Err(rejected) => return rejected.into_response(),
+        Err(rejected) => return refuse(&server, rejected),
     };
     let FromResponseRequest {
         url,
@@ -427,17 +456,29 @@ async fn solve_route(
     // 4. Field semantics of the endpoint, then 5. of the common fields.
     let common = match prepared {
         Ok(common) => common,
-        Err(rejected) => return error(*rejected.0).into_response(),
+        Err(rejected) => return (*rejected.0).into_counted(&server),
     };
     let (proxy, browser, profile) = match validate_common(&common.solve, &server) {
         Ok(resolved) => resolved,
-        Err(api) => return error(*api).into_response(),
+        Err(api) => return error(*api).into_counted(&server),
     };
     let Parsed {
         input,
         include_response,
         solve,
     } = common;
+    // `debug` asks for a capability of this deployment, not for a field value: with no directory
+    // configured the request is refused rather than served with nothing written, since a caller
+    // that asked for artifacts and got none would debug the wrong thing.
+    if solve.debug && server.config.debug_artifacts_dir.is_none() {
+        return error(ApiError::field(
+            400,
+            ErrorCode::InvalidRequest,
+            "debug",
+            "`debug: true` needs this server's `DEBUG_ARTIFACTS_DIR`; none is configured",
+        ))
+        .into_counted(&server);
+    }
     let budget = budget(&solve, server.config.solve_timeout);
     tracing::info!(
         request_id = %request_id,
@@ -452,7 +493,7 @@ async fn solve_route(
         Ok(admission) => admission,
         Err(reject) => {
             let api = admission_error(&reject, &server);
-            let mut response = error(api.clone()).into_response();
+            let mut response = error(api.clone()).into_counted(&server);
             if let Some(seconds) = api.retry_after(server.gate.concurrency(), server.mean.ms()) {
                 retry_after(&mut response, seconds);
             }
@@ -460,6 +501,17 @@ async fn solve_route(
         }
     };
     let waited: Waited = admission.waited();
+    // The debug sink is built after admission, so a refused request creates no directory; the
+    // artifacts themselves appear only when the solver writes its first one.
+    let sink: Option<Arc<dyn crate::Sink>> = match (&server.config.debug_artifacts_dir, solve.debug)
+    {
+        (Some(root), true) => Some(Arc::new(super::artifacts::Artifacts::new(
+            root.clone(),
+            &request_id,
+            server.config.debug_artifacts_keep,
+        ))),
+        _ => None,
+    };
     let mut response = run(
         &server,
         browser.clone(),
@@ -471,6 +523,7 @@ async fn solve_route(
         request_id,
         waited,
         include_response,
+        sink,
     )
     .await;
     queue_headers(&mut response, waited);
@@ -517,6 +570,7 @@ async fn run(
     request_id: String,
     waited: Waited,
     include_response: bool,
+    sink: Option<Arc<dyn crate::Sink>>,
 ) -> Response {
     let started_at = now_ms();
     let started = Instant::now();
@@ -527,6 +581,7 @@ async fn run(
     });
     let options = Options {
         proxy: (proxy.key() != "direct").then(|| proxy.raw().to_owned()),
+        sink,
         observe: Some(observe.clone()),
         ..Options::default()
     };
@@ -548,6 +603,7 @@ async fn run(
             Ok(Err(error)) => {
                 let remaining = budget.saturating_sub(started.elapsed());
                 if attempts < 2 && retry::should_retry(&error, remaining) {
+                    server.metrics.retry(&error);
                     tracing::warn!(
                         request_id = %request_id,
                         kind = endpoint.as_str(),
@@ -563,8 +619,20 @@ async fn run(
             Err(_elapsed) => break Err(Outcome::TimedOut),
         }
     };
-    let duration_ms = started.elapsed().as_millis() as u64;
+    let elapsed = started.elapsed();
+    let duration_ms = elapsed.as_millis() as u64;
     server.mean.record(duration_ms);
+    // One solve, one `solve_total` line and one observation in its histogram — whatever the
+    // outcome. Validation and admission refusals never reach here and are only errors.
+    server.metrics.solve(
+        endpoint,
+        if outcome.is_ok() {
+            super::metrics::Outcome::Ok
+        } else {
+            super::metrics::Outcome::Error
+        },
+        elapsed,
+    );
     let common = Common {
         profile: profile.to_owned(),
         user_agent: browser.user_agent().to_owned(),
@@ -603,7 +671,7 @@ async fn run(
             api.details.request_id = request_id.clone();
             api.details.queue_depth = Some(server.gate.queue_depth());
             warn_failure(&request_id, endpoint, &common, &api, &format!("{error:#}"));
-            api.into_response()
+            api.into_counted(server)
         }
         Err(Outcome::TimedOut) => {
             // The future is dropped, so there is no error to ask; the observer knows the stage.
@@ -621,7 +689,7 @@ async fn run(
                 .cancelled
                 .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             warn_failure(&request_id, endpoint, &common, &api, "timed out");
-            api.into_response()
+            api.into_counted(server)
         }
     }
 }
@@ -815,6 +883,8 @@ mod tests {
                 solve_timeout: Duration::from_secs(60),
                 log_level: "info".into(),
                 token: None,
+                debug_artifacts_dir: None,
+                debug_artifacts_keep: 20,
             },
             crate::server::Profiles::load(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles"),

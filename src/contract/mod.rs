@@ -234,6 +234,11 @@ pub struct SolveFields {
     /// The solve's budget in milliseconds, from the slot. Clamped to 35000–180000.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub max_timeout: Option<u32>,
+    /// Whether to write this solve's artifacts to `DEBUG_ARTIFACTS_DIR`, for local debugging.
+    /// The deployment must have set that directory: `true` without it answers `400
+    /// invalid_request` rather than being ignored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub debug: bool,
 }
 
 /// Whether an optional number is absent, `null`, or `0`, which all mean the default.

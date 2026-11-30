@@ -128,15 +128,140 @@ components:
       scheme: "bearer"
   schemas:
     IndexResponse:
-      $ref: "#/$defs/IndexResponse"
+      type: "object"
+      properties:
+        version:
+          type: "string"
+          description: "The server's build version."
+        cfsolve_version:
+          type: "string"
+          description: "The solver library's version."
+        cf_build:
+          type:
+            - "string"
+            - "null"
+          description: "The api.js build this replica saw most recently. `null` until a solve loads it."
+        profiles:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Profile"
+          description: "The built-in profiles that loaded at startup, by name."
+      required:
+        - "version"
+        - "cfsolve_version"
+        - "profiles"
+      description: "The response of `GET /`."
     Profile:
-      $ref: "#/$defs/Profile"
+      type: "object"
+      properties:
+        name:
+          type: "string"
+          description: "The name to pass as `profile`."
+        user_agent:
+          type: "string"
+          description: "The `User-Agent` every solve with this profile sends."
+        platform:
+          type: "string"
+          description: "`windows`, `linux`, `macos`, `android`, or `ios`."
+      required:
+        - "name"
+        - "user_agent"
+        - "platform"
+      description: "One built-in profile, as `GET /` lists it."
     HealthResponse:
-      $ref: "#/$defs/HealthResponse"
+      type: "object"
+      properties:
+        status:
+          type: "string"
+          description: "Always `ok`: the process answers."
+      required:
+        - "status"
+      description: "The response of `GET /health`."
     ReadyResponse:
-      $ref: "#/$defs/ReadyResponse"
+      type: "object"
+      properties:
+        ready:
+          type: "boolean"
+          description: "Whether any profile loaded at startup."
+        profiles_loaded:
+          type: "integer"
+          format: "uint"
+          minimum: 0
+          description: "How many built-in profiles loaded at startup."
+        queue_depth:
+          type: "integer"
+          format: "uint"
+          minimum: 0
+          description: "Requests waiting for a slot, not counting those solving."
+        inflight:
+          type: "integer"
+          format: "uint"
+          minimum: 0
+          description: "Requests holding a slot. Cancelled solves finishing in the background are not counted."
+      required:
+        - "ready"
+        - "profiles_loaded"
+        - "queue_depth"
+        - "inflight"
+      description: "The response of `GET /ready`, with status 200 when `ready` and 503 otherwise."
     TurnstileRequest:
-      $ref: "#/$defs/TurnstileRequest"
+      type: "object"
+      additionalProperties: false
+      properties:
+        url:
+          type: "string"
+          description: "The page the widget is on."
+        proxy:
+          type:
+            - "string"
+            - "null"
+          description: "An `http://`, `https://`, `socks5://`, or `socks5h://` proxy with a port, or `direct`.\nRequired; there is no default proxy. Absent, `null`, or empty answers `proxy_required`."
+        profile:
+          type:
+            - "string"
+            - "null"
+          description: "A profile name from `GET /`. The default profile when omitted."
+        max_timeout:
+          type:
+            - "integer"
+            - "null"
+          format: "uint32"
+          minimum: 0
+          description: "The solve's budget in milliseconds, from the slot. Clamped to 35000–180000."
+        debug:
+          type: "boolean"
+          description: "Whether to write this solve's artifacts to `DEBUG_ARTIFACTS_DIR`, for local debugging.\nThe deployment must have set that directory: `true` without it answers `400\ninvalid_request` rather than being ignored."
+        page_source:
+          $ref: "#/components/schemas/PageSource"
+          default: "navigate"
+        html:
+          type:
+            - "string"
+            - "null"
+          description: "The page's HTML, required with `page_source: \"html\"`."
+        sitekey:
+          type:
+            - "string"
+            - "null"
+          description: "The widget's sitekey. Required with `page_source: \"blank\"`; otherwise the page's first\n`.cf-turnstile` container is solved."
+        action:
+          type:
+            - "string"
+            - "null"
+          description: "The Turnstile `action`. Defaults to the container's."
+        cdata:
+          type:
+            - "string"
+            - "null"
+          description: "The Turnstile `cdata`. Defaults to the container's."
+        referrer_policy:
+          type:
+            - "string"
+            - "null"
+          description: "The response's `Referrer-Policy` header, with `page_source: \"html\"` only."
+      required:
+        - "url"
+      description: "The body of `POST /turnstile`."
     PageSource:
       oneOf:
         - type: "string"
@@ -150,21 +275,313 @@ components:
           description: "A blank page at `url`, which needs a `sitekey`."
       description: "Where `POST /turnstile` gets the page the widget is on."
     TurnstileResponse:
-      $ref: "#/$defs/TurnstileResponse"
+      type: "object"
+      properties:
+        token:
+          type: "string"
+          description: "The Turnstile token. Submit it with the site's form as is."
+        profile:
+          type: "string"
+          description: "The profile that solved, as `GET /` lists it."
+        user_agent:
+          type: "string"
+          description: "The `User-Agent` this solve sent. Later requests must send this exact value."
+        proxy_host:
+          type: "string"
+          description: "The proxy without credentials, as `scheme://host:port`, or `direct`."
+        attempts:
+          type: "integer"
+          format: "uint8"
+          minimum: 0
+          maximum: 255
+          description: "How many solves this request started: 1, or 2 after one internal retry."
+        started_at:
+          type: "integer"
+          format: "int64"
+          description: "When the solve got its slot, in milliseconds since the Unix epoch."
+        finished_at:
+          type: "integer"
+          format: "int64"
+          description: "When the solve ended, in milliseconds since the Unix epoch."
+        duration_ms:
+          type: "integer"
+          format: "int64"
+          description: "`finished_at - started_at`."
+        queue_wait_ms:
+          type: "integer"
+          format: "uint64"
+          minimum: 0
+          description: "From joining the queue to getting the slot, including the wait for the proxy lock."
+        max_timeout_applied:
+          type: "integer"
+          format: "uint32"
+          minimum: 0
+          description: "The solve budget that applied, after clamping."
+      required:
+        - "token"
+        - "profile"
+        - "user_agent"
+        - "proxy_host"
+        - "attempts"
+        - "started_at"
+        - "finished_at"
+        - "duration_ms"
+        - "queue_wait_ms"
+        - "max_timeout_applied"
+      description: "A successful `POST /turnstile`: the token and the common fields."
     ClearanceRequest:
-      $ref: "#/$defs/ClearanceRequest"
+      type: "object"
+      additionalProperties: false
+      properties:
+        url:
+          type: "string"
+          description: "The page to navigate to."
+        proxy:
+          type:
+            - "string"
+            - "null"
+          description: "An `http://`, `https://`, `socks5://`, or `socks5h://` proxy with a port, or `direct`.\nRequired; there is no default proxy. Absent, `null`, or empty answers `proxy_required`."
+        profile:
+          type:
+            - "string"
+            - "null"
+          description: "A profile name from `GET /`. The default profile when omitted."
+        max_timeout:
+          type:
+            - "integer"
+            - "null"
+          format: "uint32"
+          minimum: 0
+          description: "The solve's budget in milliseconds, from the slot. Clamped to 35000–180000."
+        debug:
+          type: "boolean"
+          description: "Whether to write this solve's artifacts to `DEBUG_ARTIFACTS_DIR`, for local debugging.\nThe deployment must have set that directory: `true` without it answers `400\ninvalid_request` rather than being ignored."
+        include_response:
+          type: "boolean"
+          description: "Whether to include the cleared page."
+          default: false
+      required:
+        - "url"
+      description: "The body of `POST /clearance`."
     ClearanceResponse:
-      $ref: "#/$defs/ClearanceResponse"
+      type: "object"
+      properties:
+        cf_clearance:
+          type: "string"
+          description: "The `cf_clearance` cookie's value. It is also one of `cookies`."
+        cookies:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Cookie"
+          description: "Every cookie the browser would send to the cleared page."
+        cookie_header:
+          type: "string"
+          description: "`cookies` as one `Cookie` header value: `name=value; name=value`."
+        page:
+          anyOf:
+            - $ref: "#/components/schemas/Page"
+            - type: "null"
+          description: "Present only when the request asked for it with `include_response`."
+        profile:
+          type: "string"
+          description: "The profile that solved, as `GET /` lists it."
+        user_agent:
+          type: "string"
+          description: "The `User-Agent` this solve sent. Later requests must send this exact value."
+        proxy_host:
+          type: "string"
+          description: "The proxy without credentials, as `scheme://host:port`, or `direct`."
+        attempts:
+          type: "integer"
+          format: "uint8"
+          minimum: 0
+          maximum: 255
+          description: "How many solves this request started: 1, or 2 after one internal retry."
+        started_at:
+          type: "integer"
+          format: "int64"
+          description: "When the solve got its slot, in milliseconds since the Unix epoch."
+        finished_at:
+          type: "integer"
+          format: "int64"
+          description: "When the solve ended, in milliseconds since the Unix epoch."
+        duration_ms:
+          type: "integer"
+          format: "int64"
+          description: "`finished_at - started_at`."
+        queue_wait_ms:
+          type: "integer"
+          format: "uint64"
+          minimum: 0
+          description: "From joining the queue to getting the slot, including the wait for the proxy lock."
+        max_timeout_applied:
+          type: "integer"
+          format: "uint32"
+          minimum: 0
+          description: "The solve budget that applied, after clamping."
+      required:
+        - "cf_clearance"
+        - "cookies"
+        - "cookie_header"
+        - "profile"
+        - "user_agent"
+        - "proxy_host"
+        - "attempts"
+        - "started_at"
+        - "finished_at"
+        - "duration_ms"
+        - "queue_wait_ms"
+        - "max_timeout_applied"
+      description: "A successful `POST /clearance`: the clearance and the common fields."
     Cookie:
-      $ref: "#/$defs/Cookie"
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        value:
+          type: "string"
+        domain:
+          type:
+            - "string"
+            - "null"
+          description: "The `Domain` attribute without its leading dot. `null` for a host-only cookie, which\nis valid for that exact host only."
+        path:
+          type:
+            - "string"
+            - "null"
+          description: "The `Path` attribute. `null` leaves the browser's default derivation."
+        expires:
+          type:
+            - "integer"
+            - "null"
+          format: "int64"
+          description: "When the cookie expires, in milliseconds since the Unix epoch. `null` for a session\ncookie."
+        http_only:
+          type: "boolean"
+        secure:
+          type: "boolean"
+      required:
+        - "name"
+        - "value"
+        - "http_only"
+        - "secure"
+      description: "A cookie as the browser would send it to the cleared page."
     Page:
-      $ref: "#/$defs/Page"
+      type: "object"
+      properties:
+        url:
+          type: "string"
+          description: "The address the form's response ended at, after redirects."
+        status:
+          type: "integer"
+          format: "uint16"
+          minimum: 0
+          maximum: 65535
+          description: "The site's status code. It can be 4xx or 5xx."
+        html:
+          type: "string"
+          description: "The response's HTML, cut at 2 MiB of characters when longer."
+        truncated:
+          type: "boolean"
+          description: "Present, and `true`, only when `html` was cut."
+        html_bytes:
+          type:
+            - "integer"
+            - "null"
+          format: "uint64"
+          minimum: 0
+          description: "Present only when `html` was cut: the size of the whole HTML in bytes."
+      required:
+        - "url"
+        - "status"
+        - "html"
+      description: "The cleared page: the site's response to the clearance form."
     FromResponseRequest:
-      $ref: "#/$defs/FromResponseRequest"
+      type: "object"
+      additionalProperties: false
+      properties:
+        url:
+          type: "string"
+          description: "The address the caller's request ended at."
+        html:
+          type: "string"
+          description: "The challenge page's response body, as received."
+        set_cookies:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+          description: "Every `Set-Cookie` header of that response and its redirects. Required, though it may\nbe empty: absent or `null` answers `missing_set_cookies`."
+        status:
+          type:
+            - "integer"
+            - "null"
+          format: "uint16"
+          minimum: 0
+          maximum: 65535
+          description: "The response's status code. Defaults to 403. Only read when `html` is not a challenge\npage."
+        referrer_policy:
+          type:
+            - "string"
+            - "null"
+          description: "The response's `Referrer-Policy` header."
+        proxy:
+          type:
+            - "string"
+            - "null"
+          description: "An `http://`, `https://`, `socks5://`, or `socks5h://` proxy with a port, or `direct`.\nRequired; there is no default proxy. Absent, `null`, or empty answers `proxy_required`."
+        profile:
+          type:
+            - "string"
+            - "null"
+          description: "A profile name from `GET /`. The default profile when omitted."
+        max_timeout:
+          type:
+            - "integer"
+            - "null"
+          format: "uint32"
+          minimum: 0
+          description: "The solve's budget in milliseconds, from the slot. Clamped to 35000–180000."
+        debug:
+          type: "boolean"
+          description: "Whether to write this solve's artifacts to `DEBUG_ARTIFACTS_DIR`, for local debugging.\nThe deployment must have set that directory: `true` without it answers `400\ninvalid_request` rather than being ignored."
+        include_response:
+          type: "boolean"
+          description: "Whether to include the cleared page. Defaults to `true` on this endpoint."
+      required:
+        - "url"
+        - "html"
+      description: "The body of `POST /clearance/from-response`."
     ErrorResponse:
-      $ref: "#/$defs/ErrorResponse"
+      type: "object"
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+      required:
+        - "error"
+      description: "The body of every error response."
     ErrorBody:
-      $ref: "#/$defs/ErrorBody"
+      type: "object"
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+          description: "A code from the closed set in `docs/api/errors-and-backpressure.md`."
+        message:
+          type: "string"
+          description: "For a person. Never credentials, tokens, or page content."
+        retryable:
+          type: "boolean"
+          description: "Whether sending this request again unchanged can succeed."
+        details:
+          anyOf:
+            - $ref: "#/components/schemas/ErrorDetails"
+            - type: "null"
+      required:
+        - "code"
+        - "message"
+        - "retryable"
+      description: "The `error` object of an [`ErrorResponse`]."
     ErrorCode:
       type: "string"
       enum:
@@ -197,7 +614,7 @@ components:
           type: "string"
           description: "Same as the `X-Request-Id` header."
         retry_with:
-          $ref: "#/$defs/RetryWith"
+          $ref: "#/components/schemas/RetryWith"
           description: "The one retry instruction to read: resend the same request, fetch new input first, or\ndo neither."
         attempts:
           type:

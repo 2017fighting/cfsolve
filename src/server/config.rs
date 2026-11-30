@@ -4,6 +4,7 @@
 //! refuse to start with the variable named, since a service that silently runs with the wrong
 //! concurrency would be worse than one that does not run.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Everything the service needs to run.
@@ -22,6 +23,13 @@ pub struct Config {
     pub log_level: String,
     /// The bearer token callers must send, when the deployment sets one.
     pub token: Option<String>,
+    /// Where a request with `debug: true` writes its artifacts. Unset means no capture at all:
+    /// such a request is then refused (`400 invalid_request`), not silently served without
+    /// artifacts.
+    pub debug_artifacts_dir: Option<PathBuf>,
+    /// How many finished debug captures stay on disk. The ring keeps the last `keep` requests
+    /// by completion time; 20 captures is about 160 MB at the measured 7.6–9 MB per solve.
+    pub debug_artifacts_keep: usize,
 }
 
 /// A variable with a bad value.
@@ -68,6 +76,8 @@ pub fn from_env() -> Result<Config, Invalid> {
         queue_wait: Duration::from_millis(number("QUEUE_TIMEOUT_MS", 30_000, 0, 3_600_000)?),
         solve_timeout: Duration::from_millis(number("SOLVE_TIMEOUT_MS", 60_000, 35_000, 180_000)?),
         log_level: log_level("LOG_LEVEL", "info")?,
+        debug_artifacts_dir: artifacts_dir("DEBUG_ARTIFACTS_DIR")?,
+        debug_artifacts_keep: number("DEBUG_ARTIFACTS_KEEP", 20, 1, 1_000)? as usize,
         token: match token {
             Token::Unset => {
                 tracing::warn!("CFSOLVE_SERVER_TOKEN unset; the API is open");
@@ -190,6 +200,19 @@ fn number(name: &'static str, default: u64, min: u64, max: u64) -> Result<u64, I
     Ok(value)
 }
 
+/// A directory variable: absent or blank means capture is off, which is the default.
+fn artifacts_dir(name: &'static str) -> Result<Option<PathBuf>, Invalid> {
+    match std::env::var(name) {
+        Ok(value) if value.trim().is_empty() => Ok(None),
+        Ok(value) => Ok(Some(PathBuf::from(value.trim().to_owned()))),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(Invalid {
+            variable: name,
+            reason: "is not Unicode text".into(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +261,8 @@ mod tests {
             "SOLVE_TIMEOUT_MS",
             "LOG_LEVEL",
             "CFSOLVE_SERVER_TOKEN",
+            "DEBUG_ARTIFACTS_DIR",
+            "DEBUG_ARTIFACTS_KEEP",
         ];
         let vars: Vec<_> = names.iter().map(|name| (*name, None)).collect();
         let config = with_vars(&vars, from_env).unwrap();
@@ -249,6 +274,49 @@ mod tests {
         assert_eq!(config.solve_timeout, Duration::from_millis(60_000));
         assert_eq!(config.log_level, "info");
         assert_eq!(config.token, None);
+        assert_eq!(config.debug_artifacts_dir, None, "capture off by default");
+        assert_eq!(config.debug_artifacts_keep, 20);
+    }
+
+    /// The capture directory is off until it is named, and the ring's size is read and bounded.
+    #[test]
+    fn debug_artifacts_are_off_until_configured() {
+        for blank in ["", "   "] {
+            let config = with_vars(&[("DEBUG_ARTIFACTS_DIR", Some(blank))], from_env).unwrap();
+            assert_eq!(config.debug_artifacts_dir, None, "{blank:?} is unset");
+        }
+        let config = with_vars(
+            &[("DEBUG_ARTIFACTS_DIR", Some("/tmp/cfsolve-art"))],
+            from_env,
+        )
+        .unwrap();
+        assert_eq!(
+            config.debug_artifacts_dir,
+            Some(std::path::PathBuf::from("/tmp/cfsolve-art"))
+        );
+        assert_eq!(
+            with_vars(&[("DEBUG_ARTIFACTS_KEEP", Some("1"))], from_env)
+                .unwrap()
+                .debug_artifacts_keep,
+            1
+        );
+        assert_eq!(
+            with_vars(&[("DEBUG_ARTIFACTS_KEEP", Some("1000"))], from_env)
+                .unwrap()
+                .debug_artifacts_keep,
+            1000
+        );
+        // Out of range refuses to start rather than quietly keeping the default.
+        for (value, reason) in [
+            ("0", "is outside 1–1000"),
+            ("1001", "is outside 1–1000"),
+            ("many", "is not an unsigned integer"),
+        ] {
+            let error =
+                with_vars(&[("DEBUG_ARTIFACTS_KEEP", Some(value))], from_env).expect_err("refuses");
+            assert_eq!(error.variable, "DEBUG_ARTIFACTS_KEEP");
+            assert_eq!(error.reason, reason, "{value}");
+        }
     }
 
     /// Set variables are read, and the token's three states are kept apart.

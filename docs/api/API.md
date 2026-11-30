@@ -18,9 +18,9 @@ Rust 契约类型，校验脚本会拿它去对 schema。
 ## 目录
 
 1. 端点总览
-2. 公共输入字段：`proxy`、`profile`、`max_timeout`
+2. 公共输入字段：`proxy`、`profile`、`max_timeout`、`debug`
 3. `GET /`：版本与 profile 发现
-4. `GET /health` 与 `GET /ready`
+4. `GET /health`、`GET /ready` 与 `GET /metrics`
 5. `POST /turnstile`
 6. `POST /clearance`
 7. `POST /clearance/from-response`
@@ -41,13 +41,14 @@ Rust 契约类型，校验脚本会拿它去对 schema。
 
 ## 1. 端点总览
 
-六个端点，**没有 `/v1` 前缀**（`docs/adr/0001`）。路径直接挂在根上。
+七个端点，**没有 `/v1` 前缀**（`docs/adr/0001`）。路径直接挂在根上。
 
 | 方法与路径 | 用途 | 成功 | 鉴权 |
 | --- | --- | --- | --- |
 | `GET /` | 版本、`cf_build`、内置 profile 列表（含 UA） | `IndexResponse` | 是 |
 | `GET /health` | liveness，常量 body | `HealthResponse` | **否**（探针豁免） |
 | `GET /ready` | readiness：profile 加载数、队列深度、在飞数 | `ReadyResponse` | **否** |
+| `GET /metrics` | Prometheus 文本 exposition（§4），**不是 JSON** | 纯文本 | **否**（抓取器豁免） |
 | `POST /turnstile` | 解 **turnstile widget**，换 **turnstile token** | `TurnstileResponse` | 是 |
 | `POST /clearance` | GET 导航到 `url`，解 **challenge page**，换 **clearance** | `ClearanceResponse` | 是 |
 | `POST /clearance/from-response` | 把调用方已抓到的 **fetched challenge page** 整链跑完 | `FromResponseResponse` | 是 |
@@ -59,14 +60,15 @@ Rust 契约类型，校验脚本会拿它去对 schema。
   cfsolve 的 `FetchedPage` 没有 method/body 入口，服务也不做 open relay。
 - 成功响应的 HTTP 状态码：三个 POST 恒 `200`。`GET /ready` 就绪 `200`、未就绪 **`503`**，body 形状不变
   （K8s / Docker / LB 的 readiness 探针按状态码判，这是它们能用的唯一信号；`/health` 恒 200 管「活着」）。
-- 三个 POST 的成功响应共享 §2.4 的**公共字段**，再各自加凭证字段。
+- 三个 POST 的成功响应共享 §5 的那组**公共字段**（`profile`/`user_agent`/`proxy_host`/
+  `attempts`/`started_at`/…/`duration_ms`/`queue_wait_ms`），再各自加凭证字段。
 - 错误响应一律是 §9 的 `{"error": {...}}`，本文不重复。
 
 ---
 
 ## 2. 公共输入字段
 
-三个 POST 都收 `proxy`、`profile`、`max_timeout`；语义在这里定一次。
+三个 POST 都收 `proxy`、`profile`、`max_timeout`、`debug`；语义在这里定一次。
 
 ### 2.1 `proxy`（字符串，必填）
 
@@ -103,7 +105,20 @@ Rust 契约类型，校验脚本会拿它去对 schema。
 
 响应里的 `max_timeout_applied` **总是出现**（含未传时 = 默认值），调用方不用自己复算 clamp。
 
-### 2.4 请求体积
+### 2.4 `debug`（布尔，可选，默认 `false`）
+
+| 项 | 规则 |
+| --- | --- |
+| 含义 | 只对**这一次请求**把调试产物（页面、payload、程序、中间响应，约 7.6–9 MiB）写到服务端的 `DEBUG_ARTIFACTS_DIR/<request_id>/` |
+| 默认 | `false`：不落盘。`Options.sink = None`，省 7.6 MiB/次，也少一种失败模式 |
+| 服务端没设 `DEBUG_ARTIFACTS_DIR` 却传 `true` | `400 invalid_request` + `details.field: "debug"`。**不静默忽略**：要了产物却什么也没写，调用方会去调试错的东西 |
+| 产物内容 | **不脱敏**（token、`cf_clearance` 都在里面），这就是它的用途。但**日志**里仍然不出现（§9 的规则不变） |
+| 保留 | `DEBUG_ARTIFACTS_KEEP`（默认 20）按**完成时间**留最近 N 次，超出删最旧的；正在写的目录永远不在删除集里 |
+| 不做的 | 产物**不经 HTTP 响应体返回**（单文件 `response.bin` 就 2 MiB，与「不透传 9 MB」矛盾）；没有「全开落盘」模式 |
+
+`<request_id>` 就是响应头 `X-Request-Id` 的值；调用方自己传的 id 里非 `[A-Za-z0-9._-]` 的字符在目录名里换成 `_`。
+
+### 2.5 请求体积
 
 - **请求 body 上限 4 MiB**（`html` 是主要体积来源）。超过 → `413 payload_too_large`，不读 body。
 - `html` 为空串 → `400 invalid_request`（`details.field: "html"`）。
@@ -163,9 +178,9 @@ Rust 契约类型，校验脚本会拿它去对 schema。
 
 ---
 
-## 4. `GET /health` 与 `GET /ready`
+## 4. `GET /health`、`GET /ready` 与 `GET /metrics`
 
-两个探针，**都不鉴权**（探针带不了 token），都**不做 canary**（07a：liveness 会被 CF 拖死）。
+两个探针**都不鉴权**（探针带不了 token），都**不做 canary**（07a：liveness 会被 CF 拖死）。
 
 ### `GET /health` — liveness
 
@@ -190,7 +205,33 @@ Rust 契约类型，校验脚本会拿它去对 schema。
 | `ready` | `profiles_loaded > 0` 即 `true`；为 `false` 时状态码是 `503`。**不反映** CF 是否可解、队列是否满 |
 | `profiles_loaded` | 启动时成功加载的内置 profile 数 |
 | `queue_depth` | 当前在等槽位的请求数（不含在飞的） |
-| `inflight` | 当前持有槽位、正在 solve 的请求数（不含超时后的取消尾巴，那是 07b 的 `cancelled_inflight`） |
+| `inflight` | 当前持有槽位、正在 solve 的请求数（不含超时后的取消尾巴，那是 `/metrics` 的 `cancelled_inflight`） |
+
+### `GET /metrics` — Prometheus 文本 exposition
+
+同端口、**不鉴权**（抓取器带不了 token）、`Content-Type: text/plain; version=0.0.4; charset=utf-8`。
+**不是 JSON**，所以不受 §18 的 `<!-- schema -->` 校验，格式由 exposition 规范与本节的表定义。
+
+九个指标，全部从进程内原子量取（`src/server/metrics.rs`）：
+
+| 指标 | 类型 | 标签 | 含义 |
+| --- | --- | --- | --- |
+| `solve_total` | counter | `kind` ∈ `turnstile`/`clearance`/`from_response`；`outcome` ∈ `ok`/`error` | 每跑一次 solve 记一次（校验与入队被拒**不算** solve，它们只在 `error_total` 里） |
+| `solve_duration_seconds` | histogram | `kind` | 从拿到槽位到给出答案。桶边界 `[1,2,4,8,16,32,64,128,180]` 秒 |
+| `queue_depth` | gauge | — | 在等槽位的请求数，**与 `/ready` 的 `queue_depth` 同源**（同一个原子量） |
+| `inflight` | gauge | — | 持有槽位正在 solve 的数，同源于 `/ready` |
+| `cancelled_inflight` | gauge | — | 已超时、但反混淆尾巴仍在跑而占着槽位的数（02 的取消尾巴） |
+| `retry_total` | counter | `reason` ∈ `upstream_unreachable`/`cloudflare_rejected`/`internal_error` | 服务内部重试次数。`internal_error` 是 09 把「分析失败但 build 没变」变成可重试后才出现的第三种 |
+| `error_total` | counter | `code` = §10 码表的全部 21 个值 | 所有**已答复**的错误。取值域**等于** `ErrorCode` 枚举（枚举里的每个 code 都有一行，零也输出） |
+| `upstream_build_info` | gauge（恒 `1`） | `build` | 本副本最近一次观测到的 api.js build。**没观测到时这个指标缺席**（不输出空 label 的行），不是 0 |
+| `solve_batch_failures_total` | counter | — | 100 ms 窗口内有两个以上 solve 都答 `upstream_unreachable` 的「轮」数（06a 实测的同毫秒同步抖动） |
+
+**稳定性承诺**：指标名、类型、桶边界、label 名与 label 取值域都是**契约**，改它们算不兼容变更；
+新增一个指标或新增一个 label 值（如新的 `ErrorCode`）不算。
+
+`queue_depth` / `inflight` / `cancelled_inflight` 不是另存的副本：exposition 生成的那一刻从 `Gate`
+与取消计数读，`/ready` 走同一个函数，两边不会各说一套。`solve_batch_failures_total` 是唯一跨请求的
+状态，它**只影响这个指标**，不参与任何响应、重试或准入决定（`docs/adr/0002` 的边界）。
 
 ---
 
@@ -219,6 +260,7 @@ clearance，也不带 `cf_clearance`。
 | `proxy` | string | **是** | §2.1 |
 | `profile` | string | 否 | §2.2 |
 | `max_timeout` | integer | 否 | §2.3 |
+| `debug` | boolean | 否（默认 `false`） | §2.4 |
 | `page_source` | `"navigate"` \| `"html"` \| `"blank"` | 否（默认 `"navigate"`） | 页面从哪来，见下表 |
 | `html` | string | `page_source=html` 时**必需** | 页面的**响应原始 body**（不 trim、不二次编码、不解 base64） |
 | `sitekey` | string | `page_source=blank` 时**必需**；其余可选 | 不给就解页面里**第一个** `.cf-turnstile` 容器 |
@@ -304,6 +346,7 @@ siteverify 会比对），换 profile = 丢弃旧 token。
 | `proxy` | string | **是** | §2.1 |
 | `profile` | string | 否 | §2.2 |
 | `max_timeout` | integer | 否 | §2.3 |
+| `debug` | boolean | 否（默认 `false`） | §2.4 |
 | `include_response` | boolean | 否（默认 `false`） | `true` 才在响应里带 `page`（cleared page，见 §7.3 的 `Page`） |
 
 ### 成功响应
@@ -421,6 +464,7 @@ siteverify 会比对），换 profile = 丢弃旧 token。
 | `proxy` | string | **是** | §2.1 |
 | `profile` | string | 否 | §2.2 |
 | `max_timeout` | integer | 否 | §2.3 |
+| `debug` | boolean | 否（默认 `false`） | §2.4 |
 | `include_response` | boolean | 否（默认 **`true`**） | `false` 可以关掉 `page` |
 
 规则：
@@ -727,6 +771,7 @@ clearance form 到源站（`src/session/challenge_page.rs:315`），重发一次
 4. JSON/字段 schema → `invalid_request`
 5. 字段语义 → `proxy_required` → `invalid_proxy` → `unknown_profile` → `missing_set_cookies`
    （`max_timeout` 越界不报错，按 04a 的 clamp 35 000–180 000 处理）
+   → `debug: true` 但服务端没配 `DEBUG_ARTIFACTS_DIR` → `invalid_request`（`details.field: "debug"`）
 6. 入队 → `queue_full`
 7. 等待 → `queue_timeout`
 8. solve
@@ -740,7 +785,7 @@ clearance form 到源站（`src/session/challenge_page.rs:315`），重发一次
 - 环境变量**未设置**：不鉴权，启动时打一条 WARN（一行：`CFSOLVE_SERVER_TOKEN unset; the API is open`）。
 - 环境变量**已设置**：缺失或错误 → `401` + `code: unauthorized` + `WWW-Authenticate: Bearer`。
   比较用恒定时间比较；token 本身不进日志、不回显、不接受 query 参数形式。
-- `/health` 与 `/ready`（形状见 07a）**不鉴权**：探针没法带 token，且它们不含任何 solve 能力。
+- `/health`、`/ready` 与 `/metrics`**不鉴权**：探针和抓取器没法带 token，且它们不含任何 solve 能力。
 - 空字符串的 `CFSOLVE_SERVER_TOKEN` 等同未设置，但要打 WARN 说明「配置为空，按未配置处理」——
   静默把鉴权关掉是最差的默认。
 
@@ -915,6 +960,10 @@ CF 的挑战流程里，重跑无害；它之后紧接着就是替调用方 `POS
   3. 校验 §10 码表首列的每个 `code` 都在 `ErrorCode` 枚举里，**双向**：表里有、枚举没有 → 文档虚构；枚举有、表里没有 → 未文档化。
 - `retryable` × 端点矩阵由 `src/server/error_map.rs` 的单测 `the_retryable_matrix_follows_the_table` 与
   `from_response_errors_ask_for_new_input` 固定，矩阵的每一行都对应 §11 的一格。
+- `GET /metrics` 是**纯文本**，不受上面第 2 条校验（它不是 JSON）。它的契约由 §4 的表与
+  `src/server/metrics.rs` 的单测固定：`every_error_code_is_in_the_domain`（`error_total` 的取值域等于
+  `ErrorCode` 枚举）、`the_exposition_parses_and_carries_the_gauges`（HELP/TYPE 行、名字、转义、
+  `_bucket`/`_sum`/`_count` 组完整）。
 - 06a harness 录到的真实响应体可用 `openapi.yaml` 校验（04a 第 10 点第 (4) 条），留待 06a 接入。
 
 ## 19. 配置（环境变量）
@@ -932,6 +981,8 @@ CF 的挑战流程里，重跑无害；它之后紧接着就是替调用方 `POS
 | `SOLVE_TIMEOUT_MS` | `60000` | `max_timeout` 的默认值（§2.3），clamp 35 000–180 000 |
 | `LOG_LEVEL` | `info` | 结构化 JSON 日志的 `RUST_LOG` 风格过滤；没有格式开关。每条指令必须点名 level（`info`、`info,cfsolve=debug`），裸标识符**拒启**：`EnvFilter` 会把 `bogus` 当 target 名，服务于是看起来健康却一行日志都不写 |
 | `CFSOLVE_SERVER_TOKEN` | 未设 | Bearer token（§13）。未设 = 不鉴权 + 启动 WARN；设成空串 = 按未设处理并 WARN |
+| `DEBUG_ARTIFACTS_DIR` | 未设 | 请求带 `debug: true` 时的产物目录（§2.4）。未设 = 该请求 `400 invalid_request`；设成空串 = 按未设处理 |
+| `DEBUG_ARTIFACTS_KEEP` | `20` | 环形保留最近 N 次调试产物（按完成时间），范围 1–1000，越界**拒启** |
 
 启动时服务清空 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`（大小写都清），并记一行日志 `cleared proxy environment variables`
 （N=0 也记）。全部内置 profile 在启动时 `Browser::read` + `verify`，任一失败拒绝启动。

@@ -31,13 +31,14 @@ Rust 契约类型（见 §9），校验脚本会拿它去对 schema。
 
 ## 1. 端点总览
 
-六个端点，**没有 `/v1` 前缀**（`docs/adr/0001`）。路径直接挂在根上。
+七个端点，**没有 `/v1` 前缀**（`docs/adr/0001`）。路径直接挂在根上。
 
 | 方法与路径 | 用途 | 成功 | 鉴权 |
 | --- | --- | --- | --- |
 | `GET /` | 版本、`cf_build`、内置 profile 列表（含 UA） | `IndexResponse` | 是 |
 | `GET /health` | liveness，常量 body | `HealthResponse` | **否**（探针豁免） |
 | `GET /ready` | readiness：profile 加载数、队列深度、在飞数 | `ReadyResponse` | **否** |
+| `GET /metrics` | Prometheus 文本 exposition（07b，**不是 JSON**） | 纯文本 | **否** |
 | `POST /turnstile` | 解 **turnstile widget**，换 **turnstile token** | `TurnstileResponse` | 是 |
 | `POST /clearance` | GET 导航到 `url`，解 **challenge page**，换 **clearance** | `ClearanceResponse` | 是 |
 | `POST /clearance/from-response` | 把调用方已抓到的 **fetched challenge page** 整链跑完 | `FromResponseResponse` | 是 |
@@ -49,14 +50,15 @@ Rust 契约类型（见 §9），校验脚本会拿它去对 schema。
   cfsolve 的 `FetchedPage` 没有 method/body 入口，服务也不做 open relay。
 - 成功响应的 HTTP 状态码：三个 POST 恒 `200`。`GET /ready` 就绪 `200`、未就绪 **`503`**，body 形状不变
   （K8s / Docker / LB 的 readiness 探针按状态码判，这是它们能用的唯一信号；`/health` 恒 200 管「活着」）。
-- 三个 POST 的成功响应共享 §2.4 的**公共字段**，再各自加凭证字段。
+- 三个 POST 的成功响应共享 §5 的那组**公共字段**（`profile`/`user_agent`/`proxy_host`/
+  `attempts`/`started_at`/…/`duration_ms`/`queue_wait_ms`），再各自加凭证字段。
 - 错误响应一律是 E\&B §1 的 `{"error": {...}}`，本文不重复。
 
 ---
 
 ## 2. 公共输入字段
 
-三个 POST 都收 `proxy`、`profile`、`max_timeout`；语义在这里定一次。
+三个 POST 都收 `proxy`、`profile`、`max_timeout`、`debug`；语义在这里定一次。
 
 ### 2.1 `proxy`（字符串，必填）
 
@@ -93,7 +95,14 @@ Rust 契约类型（见 §9），校验脚本会拿它去对 schema。
 
 响应里的 `max_timeout_applied` **总是出现**（含未传时 = 默认值），调用方不用自己复算 clamp。
 
-### 2.4 请求体积
+### 2.4 `debug`（布尔，可选，默认 `false`）
+
+只对**这一次请求**把调试产物写到服务端的 `DEBUG_ARTIFACTS_DIR/<request_id>/`（07b）。服务端没设
+那个目录却传 `true` → `400 invalid_request` + `details.field: "debug"`，**不静默忽略**。
+`DEBUG_ARTIFACTS_KEEP`（默认 20）按完成时间留最近 N 次。产物不经响应体返回（08 定稿于
+`docs/api/API.md` §2.4）。
+
+### 2.5 请求体积
 
 - **请求 body 上限 4 MiB**（`html` 是主要体积来源）。超过 → `413 payload_too_large`，不读 body。
 - `html` 为空串 → `400 invalid_request`（`details.field: "html"`）。
@@ -209,6 +218,7 @@ clearance，也不带 `cf_clearance`。
 | `proxy` | string | **是** | §2.1 |
 | `profile` | string | 否 | §2.2 |
 | `max_timeout` | integer | 否 | §2.3 |
+| `debug` | boolean | 否（默认 `false`） | §2.4 |
 | `page_source` | `"navigate"` \| `"html"` \| `"blank"` | 否（默认 `"navigate"`） | 页面从哪来，见下表 |
 | `html` | string | `page_source=html` 时**必需** | 页面的**响应原始 body**（不 trim、不二次编码、不解 base64） |
 | `sitekey` | string | `page_source=blank` 时**必需**；其余可选 | 不给就解页面里**第一个** `.cf-turnstile` 容器 |
@@ -294,6 +304,7 @@ siteverify 会比对），换 profile = 丢弃旧 token。
 | `proxy` | string | **是** | §2.1 |
 | `profile` | string | 否 | §2.2 |
 | `max_timeout` | integer | 否 | §2.3 |
+| `debug` | boolean | 否（默认 `false`） | §2.4 |
 | `include_response` | boolean | 否（默认 `false`） | `true` 才在响应里带 `page`（cleared page，见 §7.3 的 `Page`） |
 
 ### 成功响应
@@ -411,6 +422,7 @@ siteverify 会比对），换 profile = 丢弃旧 token。
 | `proxy` | string | **是** | §2.1 |
 | `profile` | string | 否 | §2.2 |
 | `max_timeout` | integer | 否 | §2.3 |
+| `debug` | boolean | 否（默认 `false`） | §2.4 |
 | `include_response` | boolean | 否（默认 **`true`**） | `false` 可以关掉 `page` |
 
 规则：
@@ -616,6 +628,9 @@ form 字段）。正确表述是「替调用方把 clearance form 交上去，�
 | 1 | **从类型生成 `docs/api/openapi.yaml`** | 调 `contract` 模块的 schema 导出入口（如 `cfsolve::contract::openapi()`），写成 YAML；CI 里 `--check` 模式比对已提交的文件，漂移即失败 |
 | 2 | **校验 `docs/api/*.md` 里每个 `<!-- schema: X -->` 标记的 JSON 示例能过对应 schema** | 抽出标记下方第一个 ` ```json ` 块，按 `X` 取 schema 做校验；标记的类型名不存在 → 失败 |
 | 3 | **校验 E\&B 码表里每个 `code` 都在 `ErrorCode` 枚举里** | 解析 `errors-and-backpressure.md` §2 表的首列，与枚举的 schema `enum` 比对；**双向**：表里有、枚举没有 → 文档虚构；枚举有、表里没有 → 未文档化。漏掉的这一行就是 `missing_set_cookies` 这类新增码 |
+
+`GET /metrics` **不进**第 2 条：它是 Prometheus 纯文本，不是 JSON，没有 schema 可校。它的契约由
+`docs/api/API.md` §4 的表与 `src/server/metrics.rs` 的单测固定。
 
 **强烈建议**一并做的（04a 第 10 点的原意）：
 

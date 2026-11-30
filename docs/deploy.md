@@ -213,8 +213,7 @@ orchestrator, a direct-connect solve would silently leave through a hidden proxy
 
 ## Environment variables
 
-Names and defaults match `src/server/config.rs` (ticket 08). `DEBUG_ARTIFACTS_DIR` is the only
-row not yet read by code — ticket 07b decides it.
+Names and defaults match `src/server/config.rs` (tickets 08, 10).
 
 | Variable | Default | Unit | Meaning | Where decided |
 | --- | --- | --- | --- | --- |
@@ -226,8 +225,9 @@ row not yet read by code — ticket 07b decides it.
 | `SOLVE_TIMEOUT_MS` | `60000` | ms | Default per-solve timeout (request `max_timeout` overrides); clamped 35 000–180 000 | 02 §6, 04a item 8 |
 | `QUEUE_TIMEOUT_MS` | `30000` | ms | Max time a request may wait in the queue → `503 queue_timeout` | 02 §6, 04b item 4 |
 | `LOG_LEVEL` | `info` | — | `RUST_LOG`-style filter for the JSON logs. Every directive must name a level (`info`, `info,cfsolve=debug`); a bare identifier refuses to start, since `EnvFilter` reads it as a target name and the service would run silent | 07a |
-| `CFSOLVE_SERVER_TOKEN` | unset | — | Bearer token. Unset = no auth + startup warning; set = missing/wrong `Authorization` → `401 unauthorized` | 04b item 2b |
-| `DEBUG_ARTIFACTS_DIR` | unset | path | When set, enable artifact capture into this directory (≈ 7.6 MiB / 41 files per solve, challenge path). Mount `/data`. Default unset = `sink = None`, nothing written. | 02 §4, 07b |
+| `CFSOLVE_SERVER_TOKEN` | 未设（unset）| — | Bearer token. Unset = no auth + startup warning; set = missing/wrong `Authorization` → `401 unauthorized`. `/health`, `/ready`, `/metrics` are exempt | 04b item 2b |
+| `DEBUG_ARTIFACTS_DIR` | 未设 | 路径 | 设了 = 请求带 `debug: true` 时把这次 solve 的产物（≈ 7.6 MiB / 41 个文件，challenge 路径）写到这里。挂 `/data`。未设 = 不落盘（`sink = None`），且带 `debug: true` 的请求回 `400 invalid_request`（`details.field: "debug"`），不静默忽略 | 02 §4, 07b, 10 |
+| `DEBUG_ARTIFACTS_KEEP` | `20` | 次 | 环形保留最近 N 次调试产物，按**完成时间**排序，超出删最旧的。范围 1–1000，越界拒启。20 × 8 MB ≈ 160 MB 磁盘 | 07b, 10 |
 
 Not configurable (deliberately): the BoringSSL per-request timeout (30 s, `src/http/client.rs:116`),
 the internal retry count (1, `Network`/`Rejected` only, 04b 2a), the profile directory (`/app/profiles`,
@@ -235,9 +235,11 @@ baked).
 
 ## Smoke test (ticket 05 §6)
 
-Run before publishing an image. Three groups: liveness, **proxy honesty** (the one that catches
-a silent fallback), and one real solve. Steps 1–4 need no network beyond the container itself;
-step 5 needs direct egress to `challenges.cloudflare.com` and no `*_PROXY` in the environment.
+Run before publishing an image. Six groups: liveness, **proxy honesty** (the one that catches
+a silent fallback), input validation (including `debug` without a capture directory), one real
+solve, **`/metrics`** (07b/10), and the debug artifacts when a directory is mounted. Steps 1–4
+need no network beyond the container itself; step 6 needs direct egress to
+`challenges.cloudflare.com` and no `*_PROXY` in the environment.
 
 ```sh
 docker run -d --name cfsolve-smoke -p 8080:8080 cfsolve-server:dev
@@ -264,14 +266,34 @@ post /turnstile '{"url":"https://debug.challenges.cloudflare.com/","sitekey":"0x
 post /clearance/from-response '{"url":"https://example.com/","html":"<html></html>","proxy":"direct"}'   # expect 400 missing_set_cookies
 post /turnstile '{}'                                                                                     # expect 400 proxy_required (or invalid_request)
 post /turnstile '{"url":"https://example.com/","proxy":"direct","profile":"nope"}'                        # expect 400 unknown_profile + details.available_profiles
+#   debug wants a capture directory: without DEBUG_ARTIFACTS_DIR this is a 400 whose
+#   details.field is "debug" — not a silently ignored flag.
+post /turnstile '{"url":"https://example.com/","proxy":"direct","page_source":"blank","sitekey":"0x4AAAAAAAA","debug":true}'
+#   expect 400 invalid_request, details.field == "debug"
 
-# 4. Auth (only if CFSOLVE_SERVER_TOKEN is set): 401 without, 200 with. /health stays 200 without.
+# 4. Auth (only if CFSOLVE_SERVER_TOKEN is set): 401 without, 200 with. /health, /ready and
+#    /metrics stay 200 without.
 
-# 5. Real solve, direct, baked-in profile (retry once on upstream_unreachable: ~1/3 of connects
+# 5. Metrics: text, not JSON, all nine names, and it needs no token.
+curl -sS -D /tmp/headers $H/metrics | head -40
+grep -i '^content-type: text/plain; version=0.0.4; charset=utf-8' /tmp/headers   # expect one line
+curl -sS $H/metrics | grep -c '^solve_total'                                     # expect 6 (3 kinds x 2 outcomes)
+for m in solve_total solve_duration_seconds queue_depth inflight cancelled_inflight retry_total error_total upstream_build_info solve_batch_failures_total; do curl -sS $H/metrics | grep -q "^# TYPE $m " || echo "missing $m"; done
+
+# 6. Real solve, direct, baked-in profile (retry once on upstream_unreachable: ~1/3 of connects
 #    to that origin end in unexpected EOF, see docs/usability-test-2026-11-30.md).
 SITEKEY=$(curl -sS https://debug.challenges.cloudflare.com/ | grep -o '0x4[A-Za-z0-9_-]\{20,\}' | head -1)
 post /turnstile "{\"url\":\"https://debug.challenges.cloudflare.com/\",\"sitekey\":\"$SITEKEY\",\"page_source\":\"blank\",\"proxy\":\"direct\",\"profile\":\"chrome-158-windows\"}"
 #   expect 200; token ~795 bytes starting with "1."
+#   then the solve is visible in the scrape:
+curl -sS $H/metrics | grep -E '^solve_total\{kind="turnstile",outcome="ok"\}|^solve_duration_seconds_count\{kind="turnstile"\}'
+#   expect the first ≥ 1 and the second ≥ 1; upstream_build_info{build="…"} 1 now exists too
+
+# 7. Debug artifacts (only with DEBUG_ARTIFACTS_DIR set; skip the 400 check above in that case).
+#    Run the same turnstile POST with '"debug":true' twice, then count directories:
+docker exec cfsolve-smoke sh -c 'ls -1 /data | wc -l'          # expect 1 per kept request, and the
+#   second run leaves at most DEBUG_ARTIFACTS_KEEP of them (default 20; set it to 1 to see one)
+docker exec cfsolve-smoke sh -c 'ls -1 /data/*/ | head -20'     # expect page.html, payload.json, …
 
 docker rm -f cfsolve-smoke
 ```
