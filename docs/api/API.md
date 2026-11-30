@@ -281,6 +281,17 @@ clearance，也不带 `cf_clearance`。
 （HTML 里没有 `data-*`），`sitekey` 与 `action`/`cdata` **必须由调用方给**，否则 token 里的
 action 与站点配置不一致，到站点 siteverify 时才失败。
 
+**`action`/`cdata` 是否生效取决于有没有同时给 `sitekey`**（`src/server/handlers.rs:191-208`）：
+
+| `page_source` | `sitekey` | `action` / `cdata` 怎么定 |
+| --- | --- | --- |
+| `blank` | 必填 | 用请求里的；缺则为空 |
+| `html` / `navigate` | 给了 | 用请求里的 |
+| `html` / `navigate` | 没给 | 读页面**第一个**容器的 `data-action` / `data-cdata`；**请求里的 `action` / `cdata` 被忽略** |
+
+要覆盖容器上的值，就要把 `sitekey` 一起给。`cdata` 是站点放进 `data-cdata` 的原始字符串，
+不编码；它与 `action` 一起绑进 token，站点 siteverify 时比对。
+
 `navigate` 模式下服务自己发 GET，撞到 **challenge page**（403/429 + `cf-mitigated: challenge`）
 就报 `challenge_page_not_cleared`，调用方应改走 `/clearance` 或 `/clearance/from-response`。
 
@@ -328,8 +339,9 @@ siteverify 会比对），换 profile = 丢弃旧 token。
 
 ### 请求
 
-**只支持 GET 导航，不加 `method` 参数。** 库的 `clear()`/`solve()` 固定走 GET，`FetchedPage`
-没有 method/body 入口。POST 触发的挑战必须走 `/clearance/from-response`。
+**只支持 GET 导航，不加 `method` 参数，也不收 `html`。** 库的 `clear()`/`solve()` 固定走 GET，
+`FetchedPage` 没有 method/body 入口。手里已经有挑战页 HTML 的（GET 或 POST 触发的都行）走
+`/clearance/from-response`，它收 `html`；POST 触发的挑战**必须**走它。
 
 <!-- schema: ClearanceRequest -->
 ```json
@@ -435,6 +447,10 @@ siteverify 会比对），换 profile = 丢弃旧 token。
 
 把调用方**自己发出的请求撞到的 challenge page**（连 url、状态、HTML、`Set-Cookie`）交给服务，
 整链跑完：替调用方提交 **clearance form**，交回源站随后的响应与新 clearance。
+
+GET 触发（403）还是 POST 触发（429）都收——端点不在乎你是用什么动词撞到的，只看 `html` 是不是
+挑战页。与 `/clearance` 的分工：那个是「服务自己 GET」，只收 `url`；这个是「页面我已经有了」，
+收 `html`。
 
 ### 7.1 请求
 

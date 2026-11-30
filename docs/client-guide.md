@@ -80,9 +80,27 @@ curl -s $SVC/turnstile -H 'Content-Type: application/json' -d '{
 | `"navigate"` | 服务自己 GET `url` | 页面无需登录、无 cookie 盾时省一步 |
 | `"blank"` | 空白页 + 你给的 `sitekey` | 只有 sitekey 时（页面是 JS 渲染的组件、HTML 里没有 `data-sitekey`） |
 
-`sitekey`/`action`/`cdata`：`html`/`navigate` 模式下不给就解页面里**第一个** `.cf-turnstile`
-容器；若组件是 `turnstile.render()` 画的（HTML 里没 `data-*`），**`sitekey` 必须给**，否则
-token 里的 action 与站点配置对不上，到 siteverify 时才失败。
+`sitekey`/`action`/`cdata` 是三个顶层字段，直接传：
+
+```sh
+curl -s $SVC/turnstile -H 'Content-Type: application/json' -d '{
+  "url": "https://example.com/login", "page_source": "blank",
+  "sitekey": "0x4AAAAAAA…", "action": "login", "cdata": "eyJ1c2VyIjoiMTIzIn0",
+  "proxy": "direct"}'
+```
+
+| `page_source` | `sitekey` | `action` / `cdata` 怎么定 |
+| --- | --- | --- |
+| `blank` | **必填** | 你给就用；不给就是空（空白页没有容器可继承） |
+| `html` / `navigate` | **给了** | 用你传的 `action` / `cdata` |
+| `html` / `navigate` | 没给 | 从页面**第一个** `.cf-turnstile` 容器的 `data-action` / `data-cdata` 读；你传的 `action` / `cdata` **被忽略** |
+
+最后一条容易踩：**想覆盖容器上的值，必须同时给 `sitekey`**——服务用「有没有 `sitekey`」判断你是
+要定位某个容器，还是让库挑第一个（`src/server/handlers.rs:191-208`）。
+
+若组件是 `turnstile.render()` 画的（HTML 里没 `data-*`），`sitekey` 与 `action`/`cdata` **都必须给**，
+否则 token 里的 action 与站点配置对不上，到 siteverify 时才失败。`cdata` 就是站点放进 `data-cdata`
+的原始字符串，不用编码；action/cdata 与 token 绑定，给错了在站点那边失败，服务这边看不出来。
 
 **token 有效期约 5 分钟、单次使用**，拿到就立刻交给站点后端。把响应里的 `user_agent` 记下来，
 发后续请求用它。
@@ -115,6 +133,14 @@ curl -x "$PROXY" -A "$UA" -H "Cookie: $COOKIE_HEADER" https://www.example.com/  
   不要自己补父域。
 - 默认不回页面（`include_response: true` 才回）。你本来就要自己再请求一次。
 
+**`/clearance` 不收 `html`**：它是「服务自己 GET 导航」，给 `url` 就行。手里已经有挑战页 HTML 的情况
+——哪怕你的原始请求是 GET——用下一个端点 `/clearance/from-response`，它收 `html`：
+
+| 你的情况 | 端点 |
+| --- | --- |
+| 只有 URL，让服务自己抓 + 解 | `POST /clearance`，传 `url` |
+| 已经抓到了 403/429 的挑战页 | `POST /clearance/from-response`，传 `url` + `html` + `set_cookies`（+ `status`） |
+
 **不要缓存 `cf_clearance` 跨任务复用**。抓包实证「有效但非最新」的 clearance 照样被再次挑战。
 
 ## 场景三：POST 撞到 cookie 盾（429 + `cf-mitigated: challenge`）
@@ -146,8 +172,10 @@ jq -n --arg url 'https://example.com/submit' \
  "profile": "chrome-158-windows", "user_agent": "…", …}
 ```
 
-三条规则：
+四条规则：
 
+- **GET 触发的挑战页也能喂进来**：`status` 给 403（默认就是 403，可以省）。端点名叫 `from-response`
+  而不是 `from-429`，它不在乎你是用什么动词撞到的。
 - **`set_cookies` 必填**——那次导航收到的全部 `Set-Cookie` **原样**（含重定向链上的）。
   这是功能性的：少了它服务提交 form 时 jar 是空的，Cloudflare 回 400。实测确定性的。
   没种任何 cookie 就传 `[]`，但键必须出现。
