@@ -1,7 +1,7 @@
 # 修正 05/06a 实测暴露的三处：LOG_LEVEL 静音、unsupported 子类、重试门槛
 
 Type: task
-Status: open
+Status: claimed
 Blocked by:
 
 ## Question

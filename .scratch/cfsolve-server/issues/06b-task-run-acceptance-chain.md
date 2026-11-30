@@ -13,7 +13,19 @@ Blocked by: 03, 06a, 09
 `shield_bypass.py` 的 `_solve_shield_with_captcha` 注释），agent 没有可用代理；且四分类
 （服务 bug / profile 过期 / 代理 IP 被风控 / CF 换了构建）需要人看产物。
 
-前置：03 已 resolved（有与调用方 UA 匹配的 profile），06a 已 resolved（harness 与 canary 可运行）。
+前置：03 已 resolved（有与调用方 UA 匹配的 profile），06a 已 resolved（harness 与 canary 可运行），
+09 已 resolved（`unsupported_challenge` 的子类区分与重试门槛修正到位——否则 06b 的四分类会把
+06a 碰到的那个 1/5 概率失败错归成「profile 过期」）。
+
+**已知的两个坑（06a 踩过，别重踩）**：
+
+- `harness curve` 用 `proxy: "direct"` 会让服务把同键请求串行化，测出来的全是
+dummy `queue_timeout`。并发压测**必须**给每个并发槽一个不同的本地 CONNECT 透传代理
+  （或不同的代理 URL）。
+- 06a 的 chain 四条都是 `page.status=200` 但**无 `?verify=`**，因为它的原始请求是 GET。
+  要测「CF 是否重放原始 **POST**」必须用 `shield.lionairthai.com/shield/verify` 的**真 429 页**
+  （现抓，`md`/`mdrd` 绑 `cITimeS`，不能缓存），并且 harness 的 mock 要对得上那个域的 `cUPMDTk`。
+  如果 harness 现在只能跑 GET 场景，就在 06b 里先扩展它——那是本票的一部分。
 
 要做的事：
 

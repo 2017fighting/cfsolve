@@ -119,7 +119,22 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
   （`benchmark.rs` 调门控 re-export、`capture-proxy` 与 `cfsolve` 主 bin 缺 `required-features`）。
   裁定：`Rejected{stage: Clearance}` → `cloudflare_rejected`（明确拒绝，重发不会多提交）；超时/断连落在
   Clearance 之后 → `clearance_submit_unknown`。`docs/api/API.md` 19 章合并定稿；`check_api_docs` 校验示例与码表。
-
+- [容器镜像与冒烟](issues/05-task-container-image.md):
+  镜像 **149.5 MiB**、冷构建 381 s（比 challenge CLI 版多 1.7 MiB，全是 axum/tracing/schemars）；
+  冒烟五组全过——**代理诚实通过**（`ftp://`→`400 invalid_proxy`、`http://127.0.0.1:1`→`502`
+  而不是静默直连、`direct` 真解盾 200），鉴权组 401/200 正确，env 10 项与 `config.rs` 全等。
+  挖出 `LOG_LEVEL=bogus` 静音 bug → 09。
+- [验收 harness（写）](issues/06a-task-write-acceptance-harness.md):
+  `examples/acceptance_harness.rs` 四子命令（chain/canary/curve/validate）。**每 solve 239 MiB**
+  （02 外推成立），但**内存不回落**：串行 5 发驻留 474 MiB、4 并发峰值 976 MiB，`2 GiB + 4 并发`
+  不变、8 并发要 4 GiB。chain 四次 `page.status=200` 但 GET 场景下无 `?verify=`——证实 CF 重放原始
+  GET，**POST 场景仍未验**（06b）。4 并发连接抖动是同步的（同一毫秒一起断）。挖出
+  `unsupported_challenge` 的 1/5 概率子类与重试门槛偏紧 → 09。
+- [可观测性：指标、告警、调试产物](issues/07b-grilling-metrics-alerts-artifacts.md):
+  `GET /metrics` 同端口不鉴权、手写 exposition、九个指标（含 `cancelled_inflight`、
+  `upstream_build_info{build}`、`solve_batch_failures_total`）；告警双路 = `unsupported_reason` 指纹
+  （只对新 reason 告警）+ 06a 的 canary；产物默认关，新增请求字段 `debug: true` + `DEBUG_ARTIFACTS_DIR`
+  + 环形保留 `DEBUG_ARTIFACTS_KEEP=20`，不打包进响应。落地见 10。
 ## Not yet specified
 
 - 多副本下「同 proxy 串行」失效——契约只承诺**同一副本内**串行；届时是按 proxy 做一致性路由，
