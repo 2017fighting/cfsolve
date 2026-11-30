@@ -9,7 +9,7 @@ use super::challenge_page::{self, OrchestratorSession};
 use super::channel::{Channel, Origin, PostResult, Stage};
 use super::initial::{self, EmbeddingPage, Fetched, Merged};
 use super::timing::Timer;
-use super::{Sink, interaction, probes};
+use super::{Observe, Sink, interaction, probes};
 use crate::browser::{Page, Solve};
 use crate::challenge::orchestrator::ChallengePage;
 use crate::challenge::program::{ExtractedProgram, PreparedSession, SessionEncoder};
@@ -84,18 +84,23 @@ pub(crate) async fn navigate(
 /// Runs the named widget through completion, or uses the page's first widget if `expect` names
 /// none. For challenge pages, also runs the orchestrator and submits the clearance form.
 /// Rejects unexpected page types before sending.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct input of the session"
+)]
 pub(crate) async fn native(
     client: &BrowserClient,
-    sink: &dyn Sink,
+    sink: &'_ dyn Sink,
+    observe: Option<&'_ dyn Observe>,
     document: PageDocument,
     navigation: LoadTiming,
     page: &Page,
     expect: Expect<'_>,
     solve: &Solve,
 ) -> Result<Outcome> {
-    let landing = land(client, sink, document, navigation, page, expect).await?;
+    let landing = land(client, sink, observe, document, navigation, page, expect).await?;
     let embedding_page = landing.embedding_page();
-    let session = start_widget(client, sink, page, embedding_page).await?;
+    let session = start_widget(client, sink, observe, page, embedding_page).await?;
     let completion = session.solve(embedding_page, solve).await?;
     match landing {
         Landing::Site(_) => Ok(Outcome::Token(completion.token)),
@@ -117,8 +122,8 @@ pub(crate) async fn send_first_payload(
     page: &Page,
     expect: Expect<'_>,
 ) -> Result<()> {
-    let landing = land(client, sink, document, navigation, page, expect).await?;
-    start_widget(client, sink, page, landing.embedding_page()).await?;
+    let landing = land(client, sink, None, document, navigation, page, expect).await?;
+    start_widget(client, sink, None, page, landing.embedding_page()).await?;
     Ok(())
 }
 
@@ -142,6 +147,7 @@ impl Landing {
 async fn land(
     client: &BrowserClient,
     sink: &dyn Sink,
+    observe: Option<&dyn Observe>,
     document: PageDocument,
     navigation: LoadTiming,
     page: &Page,
@@ -157,7 +163,8 @@ async fn land(
             Expect::ChallengePage => bail!(Error::NotChallenged),
             Expect::Either => None,
         };
-        let embedding_page = initial::render_page(client, sink, page, document, widget).await?;
+        let embedding_page =
+            initial::render_page(client, sink, observe, page, document, widget).await?;
         return Ok(Landing::Site(embedding_page));
     };
     if let Expect::Widget(_) = expect {
@@ -170,6 +177,7 @@ async fn land(
     let (orchestrator, embedding_page) = challenge_page::begin(
         client,
         sink,
+        observe,
         page,
         navigation,
         challenge,
@@ -186,6 +194,7 @@ async fn land(
 async fn start_widget<'caller>(
     client: &'caller BrowserClient,
     sink: &'caller dyn Sink,
+    observe: Option<&'caller dyn Observe>,
     page: &Page,
     embedding_page: &EmbeddingPage,
 ) -> Result<WidgetSession<'caller>> {
@@ -210,6 +219,7 @@ async fn start_widget<'caller>(
     let channel = Channel {
         client,
         sink,
+        observe,
         origin: Origin::Iframe(&fetched.iframe),
         request: &program.request,
         encoder: &encoder,
@@ -219,6 +229,7 @@ async fn start_widget<'caller>(
     Ok(WidgetSession {
         client,
         sink,
+        observe,
         fetched,
         request: program.request,
         encoder,
@@ -321,6 +332,7 @@ pub(crate) struct Completion {
 pub(crate) struct WidgetSession<'caller> {
     pub client: &'caller BrowserClient,
     pub sink: &'caller dyn Sink,
+    pub observe: Option<&'caller dyn Observe>,
     pub fetched: Fetched,
     /// POST destination and options reported by the first payload.
     pub request: InitialRequest,
@@ -367,6 +379,7 @@ impl WidgetSession<'_> {
         Channel {
             client: self.client,
             sink: self.sink,
+            observe: self.observe,
             origin: Origin::Iframe(&self.fetched.iframe),
             request: &self.request,
             encoder: &self.encoder,

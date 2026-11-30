@@ -13,10 +13,25 @@ use crate::error::Error;
 use crate::http::{BrowserClient, PageDocument};
 use crate::performance_clock;
 use crate::resource_timing::LoadTiming;
-use crate::session::{self, Clearance, Discard, Expect, Outcome, Sink};
+use crate::session::{self, Clearance, Discard, Expect, Outcome, Sink, Stage};
 
-/// How one solve reaches the network, and where its diagnostics go.
+/// Structured observations of a solve, for callers that need more than artifacts. Callbacks
+/// run on the solve's task and must not block: the solve waits for them.
+///
+/// The service uses [`stage`](Self::stage) to learn where a cancelled solve had arrived, since a
+/// dropped future leaves no [`Error`] to inspect, and [`cf_build`](Self::cf_build) to report the
+/// api.js build the loader carried.
+pub trait Observe: Send + Sync {
+    /// The solve is about to send the POST of `stage`, before any earlier waiting.
+    fn stage(&self, stage: Stage);
+    /// The Turnstile loader was read. `build` is the api.js build hash, such as
+    /// `b9d4778be3d9`, and `route` the challenge-platform route it requests.
+    fn cf_build(&self, build: &str, route: &str);
+}
+
+/// How one solve reaches the network, where its diagnostics go, and what it reports as it runs.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct Options {
     /// An `http://`, `https://`, `socks5://`, or `socks5h://` proxy for every request.
     pub proxy: Option<String>,
@@ -24,6 +39,8 @@ pub struct Options {
     pub trusted_root: Option<Vec<u8>>,
     /// Destination for artifacts and progress messages. Both are discarded if absent.
     pub sink: Option<Arc<dyn Sink>>,
+    /// Receives the solve's stages and the loader's build. Not called if absent.
+    pub observe: Option<Arc<dyn Observe>>,
 }
 
 /// A Turnstile widget to solve, and the page it is on.
@@ -180,10 +197,12 @@ impl Browser {
     ) -> Result<Outcome, Error> {
         let client = self.client(options)?;
         let sink = options.sink.as_deref().unwrap_or(&Discard);
+        let observe = options.observe.as_deref();
         let (document, navigation) = open(&client, start).await?;
         session::native(
             &client,
             sink,
+            observe,
             document,
             navigation,
             &self.page,

@@ -4,12 +4,10 @@
 # STATUS: pre-work for items 1-3 of ticket 05. Items 4 (config/env contract) and 6 (smoke
 # against the real server) wait for tickets 04a / 08.
 #
-# TODO(08): the `cfsolve-server` binary does not exist yet (ticket 08 creates it under
-# src/bin/cfsolve-server/). Until then this builds the `challenge` CLI, which goes through the
-# exact same native dependency chain (patched BoringSSL via vendor/btls-sys, bindgen, Oxc), so
-# the image shape, cold-build baseline and runtime layout are already exercised.
-# When 08 lands: set BIN=cfsolve-server and nothing else changes.
-ARG BIN=challenge
+# `cfsolve-server` is the HTTP service (ticket 08, src/bin/cfsolve-server/). It needs the
+# `server` feature, which `--features server` enables on top of the defaults; the binary's
+# `required-features` in Cargo.toml refuses to build it otherwise.
+ARG BIN=cfsolve-server
 
 # ---------------------------------------------------------------------------
 # Build stage.
@@ -71,7 +69,7 @@ COPY profiles ./profiles
 # build that only touched src/ drops from 271 s (everything recompiled) to ~13-19 s. `sharing=locked`
 # serialises concurrent builds that share the cache; cargo's own lock would otherwise fail them.
 RUN --mount=type=cache,target=/app/target,sharing=locked \
-    cargo build --release --locked --bin "${BIN}"
+    cargo build --release --locked --features server --bin "${BIN}"
 
 # Ship the stripped ELF only; file:line backtraces are not worth 5 MB in the image. Build locally
 # when you need them. The binary is copied out of the cache mount in the same RUN that reads it.

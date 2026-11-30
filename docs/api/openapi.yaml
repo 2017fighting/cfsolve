@@ -1,0 +1,269 @@
+openapi: "3.1.0"
+info:
+  title: "cfsolve-server"
+  version: "1"
+  description: "Solves Cloudflare Turnstile widgets and challenge pages without a browser. Stateless: every request carries its own proxy and profile. Errors are `{\"error\": {\"code\", \"message\", \"retryable\", \"details\"}}` with a code from the closed set in `ErrorCode`; retry on `details.retry_with`, never on the status class."
+servers:
+  - url: "/"
+security:
+  - bearerAuth: []
+paths:
+  /:
+    get:
+      summary: "Version and profile discovery"
+      responses:
+        200:
+          description: "The loaded profiles and build versions."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IndexResponse"
+        401:
+          description: "No or wrong bearer token."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /health:
+    get:
+      summary: "Liveness. Constant body; not authenticated"
+      security: []
+      responses:
+        200:
+          description: "The process answers."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /ready:
+    get:
+      summary: "Readiness. Not authenticated"
+      security: []
+      responses:
+        200:
+          description: "Profiles loaded."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+        503:
+          description: "No profile loaded; the body says ready=false."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+  /turnstile:
+    post:
+      summary: "Solve a Turnstile widget"
+      description: "Returns the token and the common fields. A challenge page in place of the page fails with `challenge_page_not_cleared`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TurnstileRequest"
+      responses:
+        200:
+          description: "The token."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TurnstileResponse"
+        default:
+          description: "See `code`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /clearance:
+    post:
+      summary: "Navigate to the page and clear its challenge page"
+      description: "GET navigation only. Returns the clearance; the cleared page when `include_response` is true."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClearanceRequest"
+      responses:
+        200:
+          description: "The clearance."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClearanceResponse"
+        default:
+          description: "See `code`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /clearance/from-response:
+    post:
+      summary: "Clear a challenge page the caller fetched"
+      description: "Submits the clearance form for the caller and returns the site's response with the new clearance. The input page is spent by one call: on any error, fetch a new one."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FromResponseRequest"
+      responses:
+        200:
+          description: "The clearance and, by default, the cleared page."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClearanceResponse"
+        default:
+          description: "See `code`. `retry_with` is `refetch_input` once a solve started."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: "http"
+      scheme: "bearer"
+  schemas:
+    IndexResponse:
+      $ref: "#/$defs/IndexResponse"
+    Profile:
+      $ref: "#/$defs/Profile"
+    HealthResponse:
+      $ref: "#/$defs/HealthResponse"
+    ReadyResponse:
+      $ref: "#/$defs/ReadyResponse"
+    TurnstileRequest:
+      $ref: "#/$defs/TurnstileRequest"
+    PageSource:
+      oneOf:
+        - type: "string"
+          const: "navigate"
+          description: "The service navigates to `url`."
+        - type: "string"
+          const: "html"
+          description: "The request supplies the page in `html`."
+        - type: "string"
+          const: "blank"
+          description: "A blank page at `url`, which needs a `sitekey`."
+      description: "Where `POST /turnstile` gets the page the widget is on."
+    TurnstileResponse:
+      $ref: "#/$defs/TurnstileResponse"
+    ClearanceRequest:
+      $ref: "#/$defs/ClearanceRequest"
+    ClearanceResponse:
+      $ref: "#/$defs/ClearanceResponse"
+    Cookie:
+      $ref: "#/$defs/Cookie"
+    Page:
+      $ref: "#/$defs/Page"
+    FromResponseRequest:
+      $ref: "#/$defs/FromResponseRequest"
+    ErrorResponse:
+      $ref: "#/$defs/ErrorResponse"
+    ErrorBody:
+      $ref: "#/$defs/ErrorBody"
+    ErrorCode:
+      type: "string"
+      enum:
+        - "invalid_request"
+        - "proxy_required"
+        - "invalid_proxy"
+        - "unknown_profile"
+        - "missing_set_cookies"
+        - "unauthorized"
+        - "not_found"
+        - "method_not_allowed"
+        - "payload_too_large"
+        - "not_a_challenge_page"
+        - "challenge_page_not_cleared"
+        - "queue_full"
+        - "internal_error"
+        - "internal_storage_error"
+        - "unsupported_challenge"
+        - "upstream_unreachable"
+        - "cloudflare_rejected"
+        - "clearance_submit_unknown"
+        - "queue_timeout"
+        - "shutting_down"
+        - "solve_timeout"
+      description: "Every error code the service can answer. A closed set: the service never invents one at\nrun time. `docs/api/errors-and-backpressure.md` documents each."
+    ErrorDetails:
+      type: "object"
+      properties:
+        request_id:
+          type: "string"
+          description: "Same as the `X-Request-Id` header."
+        retry_with:
+          $ref: "#/$defs/RetryWith"
+          description: "The one retry instruction to read: resend the same request, fetch new input first, or\ndo neither."
+        attempts:
+          type:
+            - "integer"
+            - "null"
+          format: "uint8"
+          minimum: 0
+          maximum: 255
+          description: "How many solves started. Absent when none did."
+        stage:
+          type:
+            - "string"
+            - "null"
+          description: "The stage the solve had reached. Absent when no POST was sent."
+        upstream_status:
+          type:
+            - "integer"
+            - "null"
+          format: "uint16"
+          minimum: 0
+          maximum: 65535
+          description: "The site's status code, when a page was the problem."
+        field:
+          type:
+            - "string"
+            - "null"
+          description: "The request field at fault."
+        available_profiles:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+          description: "The profiles this replica offers, when the named one is unknown."
+        proxy_host:
+          type:
+            - "string"
+            - "null"
+          description: "The proxy without credentials."
+        queue_depth:
+          type:
+            - "integer"
+            - "null"
+          format: "uint"
+          minimum: 0
+          description: "The queue's depth when the request was refused or gave up."
+        waited_ms:
+          type:
+            - "integer"
+            - "null"
+          format: "uint64"
+          minimum: 0
+          description: "How long the request waited for a slot."
+      required:
+        - "request_id"
+        - "retry_with"
+      description: "Structured facts about an error, so callers need not parse `message`."
+    RetryWith:
+      oneOf:
+        - type: "string"
+          const: "none"
+          description: "Do not retry. The default when a response carries no error."
+        - type: "string"
+          const: "same_request"
+          description: "The same request may succeed."
+        - type: "string"
+          const: "refetch_input"
+          description: "Fetch a new challenge page first; this one is spent."
+      description: "What a caller should send after an error."

@@ -7,11 +7,11 @@ use serde::Serialize;
 use url::Url;
 use wreq::StatusCode;
 
-use super::Sink;
 use super::channel::{Channel, Origin, Stage, Submission};
 use super::initial::{self, EmbeddingPage, FirstPayload};
 use super::timing::Timer;
 use super::widget::{Clearance, Completion, Embedding, WidgetSession};
+use super::{Observe, Sink};
 use crate::browser::Page;
 use crate::challenge::orchestrator::{self, ChallengePage};
 use crate::challenge::payload;
@@ -24,7 +24,7 @@ use crate::embedding_page::extra_params;
 use crate::embedding_page::page::{Params, RenderedPage};
 use crate::embedding_page::render_sample::RenderSample;
 use crate::engine::{self, Engine, Lines};
-use crate::error::Refused;
+use crate::error::{AtStageExt, Refused};
 use crate::http::{self, BrowserClient, ReferrerPolicy, ScriptLoad};
 use crate::js::{JsValue, Payload, Window};
 use crate::resource_timing::{LoadTiming, Phases, ResourceMeasurement};
@@ -124,6 +124,7 @@ pub(super) fn render_sample(
 pub(crate) async fn begin(
     client: &BrowserClient,
     sink: &dyn Sink,
+    observe: Option<&dyn Observe>,
     page: &Page,
     navigation: LoadTiming,
     challenge: ChallengePage,
@@ -167,6 +168,7 @@ pub(crate) async fn begin(
     let channel = Channel {
         client,
         sink,
+        observe,
         origin: Origin::Page(&challenge.url),
         request: &first.program.request,
         encoder: &encoder,
@@ -205,6 +207,7 @@ pub(crate) async fn begin(
         referrer_policy,
         page,
         Embedding::ChallengePage,
+        observe,
     )
     .await?;
     let engine = client.engine();
@@ -292,15 +295,32 @@ impl OrchestratorSession {
         let channel = Channel {
             client,
             sink,
+            observe: widget.observe,
             origin: Origin::Page(&self.challenge.url),
             request: &self.request,
             encoder: &self.encoder,
         };
         let submission = Submission { plaintext, send_at };
-        let returned = channel.submit(&submission, Stage::Clearance).await?;
+        // From the report on, every failure is sticky at `Stage::Clearance`: the form submission
+        // below reaches the site itself, so a caller that retried could submit it twice.
+        self.submit(&channel, &submission, &options)
+            .await
+            .map_err(|error| error.at(Stage::Clearance))
+    }
+
+    /// Reports the widget's completion and submits the returned clearance form, whose response
+    /// sets `cf_clearance`.
+    async fn submit(
+        &self,
+        channel: &Channel<'_>,
+        submission: &Submission,
+        options: &crate::js::Options,
+    ) -> Result<Clearance> {
+        let (client, sink) = (channel.client, channel.sink);
+        let returned = channel.submit(submission, Stage::Clearance).await?;
         let listing = self.source.disassemble(&returned.program)?;
         let form = Form::recover(&listing).context("reading the clearance program")?;
-        let form = form.resolve(&options, &self.window, &self.challenge.url)?;
+        let form = form.resolve(options, &self.window, &self.challenge.url)?;
         let saved = ClearanceFormJson {
             action: form.action.as_str(),
             fields: &form.fields,

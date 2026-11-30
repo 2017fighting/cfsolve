@@ -45,6 +45,24 @@ pub enum Error {
 }
 
 impl Error {
+    /// The payload stage the solve had reached when it failed, if it had sent one. [`Rejected`]
+    /// reports its own stage; the other variants carry a marker, [`AtStage`], on the wrapped
+    /// chain from the first POST on. Failures after the clearance form's report are sticky at
+    /// [`Stage::Clearance`], since the form submission that follows can have side effects at
+    /// the site. A navigation or probe that fails before any POST returns `None`.
+    ///
+    /// [`Rejected`]: Self::Rejected
+    pub fn stage(&self) -> Option<Stage> {
+        match self {
+            Self::Rejected { stage, .. } => Some(*stage),
+            Self::Config(error)
+            | Self::Network(error)
+            | Self::Sink(error)
+            | Self::Unsupported(error) => stage_on(error),
+            Self::Blocked { .. } | Self::Challenged { .. } | Self::NotChallenged => None,
+        }
+    }
+
     /// Classifies a failure using a wrapped `Error`, if present, a sink failure, or the first
     /// recognized marker or transport error in the chain. Other failures are [`Unsupported`].
     ///
@@ -60,15 +78,20 @@ impl Error {
         if error.downcast_ref::<SinkFailed>().is_some() {
             return Self::Sink(error);
         }
-        for cause in error.chain() {
-            if let Some(&Refused { stage, .. }) = cause.downcast_ref() {
-                return Self::Rejected { stage, error };
-            }
-            if cause.is::<wreq::Error>() || cause.is::<io::Error>() {
-                return Self::Network(error);
-            }
+        let found = scan(&error, |cause| {
+            cause
+                .downcast_ref::<Refused>()
+                .map(|refused| Found::Refused(refused.stage))
+                .or_else(|| {
+                    (cause.is::<wreq::Error>() || cause.is::<io::Error>())
+                        .then_some(Found::Transport)
+                })
+        });
+        match found {
+            Some(Found::Refused(stage)) => Self::Rejected { stage, error },
+            Some(Found::Transport) => Self::Network(error),
+            None => Self::Unsupported(error),
         }
-        Self::Unsupported(error)
     }
 }
 
@@ -130,6 +153,83 @@ impl fmt::Display for Refused {
 
 impl StdError for Refused {}
 
+/// Marks a failure with the payload stage whose POST was sent when it happened. It carries no
+/// meaning for [`Error::classify`], which sees through it to the cause; [`Error::stage`] finds
+/// it on the chain, however many contexts were added above it.
+#[derive(Debug)]
+pub(crate) struct AtStage {
+    pub(crate) stage: Stage,
+    inner: anyhow::Error,
+}
+
+/// Adds the stage to an error, keeping its chain and its text.
+pub(crate) trait AtStageExt {
+    fn at(self, stage: Stage) -> anyhow::Error;
+}
+
+impl AtStageExt for anyhow::Error {
+    fn at(self, stage: Stage) -> anyhow::Error {
+        anyhow::Error::new(AtStage { stage, inner: self })
+    }
+}
+
+impl fmt::Display for AtStage {
+    /// The cause's whole chain: the marker adds a link, not a message.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:#}", self.inner)
+    }
+}
+
+impl StdError for AtStage {
+    /// `Display` already lists the cause's chain; a source here would repeat it. [`scan`]
+    /// reaches the cause through the marker for what needs its type.
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        None
+    }
+}
+
+/// What `classify` found on a chain.
+enum Found {
+    Refused(Stage),
+    Transport,
+}
+
+/// Walks an error's chain from the outside in, passing through stage markers to the error
+/// each one wraps, which `StdError::source` does not reach. Stops when `visit` accepts a cause.
+fn scan<T>(
+    error: &anyhow::Error,
+    mut visit: impl FnMut(&(dyn StdError + 'static)) -> Option<T>,
+) -> Option<T> {
+    let mut next: Option<&(dyn StdError + 'static)> = Some(error.as_ref());
+    while let Some(cause) = next {
+        if let Some(at) = cause.downcast_ref::<AtStage>() {
+            next = Some(at.inner.as_ref());
+            continue;
+        }
+        if let Some(found) = visit(cause) {
+            return Some(found);
+        }
+        next = cause.source();
+    }
+    None
+}
+
+/// The outermost stage marker on the chain, which is the latest one: the clearance marker is
+/// added above everything after it.
+fn stage_on(error: &anyhow::Error) -> Option<Stage> {
+    let mut stage = None;
+    let mut current: Option<&(dyn StdError + 'static)> = Some(error.as_ref());
+    while let Some(cause) = current {
+        if let Some(at) = cause.downcast_ref::<AtStage>() {
+            stage = Some(at.stage);
+            current = Some(at.inner.as_ref());
+            continue;
+        }
+        current = cause.source();
+    }
+    stage
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +273,47 @@ mod tests {
         let truncated = anyhow::Error::new(io::Error::from(io::ErrorKind::UnexpectedEof))
             .context("decoding the response body");
         assert!(matches!(Error::classify(truncated), Error::Network(_)));
+    }
+
+    /// The stage a failure reports: its own when refused, the sticky marker otherwise, and
+    /// none before any POST. Markers beneath contexts count, as `Refused` does.
+    #[test]
+    fn reports_the_stage_of_the_post_that_failed() {
+        let transport = || io::Error::from(io::ErrorKind::ConnectionReset);
+        let navigation = anyhow::Error::new(transport()).context("navigating");
+        let navigation = Error::classify(navigation);
+        assert_eq!(navigation.stage(), None);
+        // The marker sits under any number of contexts, and the chain's text is unchanged.
+        let sent = anyhow::Error::new(transport())
+            .at(Stage::Probes)
+            .context("sending the probes");
+        // The marker adds no text of its own to the chain.
+        assert_eq!(format!("{sent:#}"), "sending the probes: connection reset");
+        let sent = Error::classify(sent);
+        assert!(matches!(sent, Error::Network(_)));
+        assert_eq!(sent.stage(), Some(Stage::Probes));
+        // The clearance marker is sticky over everything that follows the report.
+        let form = anyhow::anyhow!("reading the clearance program")
+            .at(Stage::Clearance)
+            .context("submitting the clearance form");
+        let form = Error::classify(form);
+        assert!(matches!(form, Error::Unsupported(_)));
+        assert_eq!(form.stage(), Some(Stage::Clearance));
+        // The marker adds nothing to the text, which the contract's message carries as is.
+        assert_eq!(
+            format!("{form:#}"),
+            "submitting the clearance form: reading the clearance program"
+        );
+        // The same chain with a context inside the marker keeps its text too.
+        let deep = anyhow::Error::new(transport())
+            .context("submitting the form")
+            .at(Stage::Clearance);
+        assert_eq!(format!("{deep:#}"), "submitting the form: connection reset");
+        let no_cookie =
+            anyhow::anyhow!("the clearance form set no `cf_clearance` cookie").at(Stage::Clearance);
+        assert_eq!(Error::classify(no_cookie).stage(), Some(Stage::Clearance));
+        let refused = anyhow::Error::new(Refused::new(Stage::Interaction, "refused"));
+        assert_eq!(Error::classify(refused).stage(), Some(Stage::Interaction));
+        assert_eq!(Error::NotChallenged.stage(), None);
     }
 }

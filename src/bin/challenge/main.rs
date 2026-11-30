@@ -26,11 +26,10 @@ fn main() -> Result<()> {
         .map(|path| fs::read(&path).with_context(|| format!("reading {}", path.display())))
         .transpose()?;
     let artifacts = Artifacts::try_new(arguments.directory)?;
-    let options = Options {
-        proxy: arguments.proxy,
-        trusted_root,
-        sink: Some(Arc::new(artifacts)),
-    };
+    let mut options = Options::default();
+    options.proxy = arguments.proxy;
+    options.trusted_root = trusted_root;
+    options.sink = Some(Arc::new(artifacts));
     let runtime = Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(async {
         match arguments.entry {

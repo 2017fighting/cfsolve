@@ -15,6 +15,7 @@ mod sink;
 mod timing;
 mod widget;
 
+pub(crate) use crate::solver::Observe;
 pub use channel::Stage;
 pub use sink::Sink;
 pub(crate) use sink::{Discard, SinkFailed};

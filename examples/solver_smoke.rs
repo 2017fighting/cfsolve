@@ -142,10 +142,8 @@ async fn main() -> Result<()> {
     );
 
     let sink = Arc::new(IframeUrl::default());
-    let recording = Options {
-        sink: Some(sink.clone()),
-        ..Options::default()
-    };
+    let mut recording = Options::default();
+    recording.sink = Some(sink.clone());
     check(
         "send_first_payload(managed, widget)",
         browser

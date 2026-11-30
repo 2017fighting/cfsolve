@@ -6,12 +6,12 @@ use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
 use url::Url;
 
-use super::Sink;
 use super::timing::{self, Timer};
+use super::{Observe, Sink};
 use crate::challenge::codec;
 use crate::challenge::program::SessionEncoder;
 use crate::challenge::source::InitialRequest;
-use crate::error::Refused;
+use crate::error::{AtStageExt, Refused};
 use crate::http::{self, BrowserClient, Iframe};
 use crate::js::Payload;
 use crate::performance_clock;
@@ -98,6 +98,8 @@ pub(super) enum Origin<'document> {
 pub(super) struct Channel<'session> {
     pub(super) client: &'session BrowserClient,
     pub(super) sink: &'session dyn Sink,
+    /// Receives each stage before its POST. Unobserved when the caller asked for no observer.
+    pub(super) observe: Option<&'session dyn Observe>,
     pub(super) origin: Origin<'session>,
     pub(super) request: &'session InitialRequest,
     pub(super) encoder: &'session SessionEncoder,
@@ -109,6 +111,10 @@ impl Channel<'_> {
         let name = format!("{}payload.json", stage.prefix());
         self.sink.json(&name, &submission.plaintext)?;
         let body = self.encoder.encode(&submission.plaintext);
+        if let Some(observe) = self.observe {
+            // Before the wait, so a solve cancelled while waiting still reports this stage.
+            observe.stage(stage);
+        }
         timing::sleep_until(submission.send_at).await;
         self.post(body, stage).await
     }
@@ -123,11 +129,10 @@ impl Channel<'_> {
         let name = format!("{}response", stage.prefix());
         let timer = Timer::start();
         let response = match self.origin {
-            Origin::Iframe(iframe) => {
-                http::post_challenge(client, iframe, url, cf_chl, body).await?
-            }
-            Origin::Page(page) => http::post_orchestrator(client, page, url, cf_chl, body).await?,
-        };
+            Origin::Iframe(iframe) => http::post_challenge(client, iframe, url, cf_chl, body).await,
+            Origin::Page(page) => http::post_orchestrator(client, page, url, cf_chl, body).await,
+        }
+        .map_err(|error| error.at(stage))?;
         let waiting_ms = timer.elapsed_ms();
         let status = response.status();
         let headers = http::text_headers(response.headers());

@@ -37,6 +37,8 @@
 
 mod browser;
 mod candidates;
+#[cfg(feature = "contract")]
+pub mod contract;
 mod deep_stack;
 mod deobfuscate;
 mod embedding_page;
@@ -47,6 +49,8 @@ mod performance_clock;
 mod profiling;
 mod random_id;
 mod resource_timing;
+#[cfg(feature = "server")]
+pub mod server;
 mod session;
 mod solver;
 
@@ -78,7 +82,7 @@ pub use error::Error;
 pub use http::PageDocument;
 pub use js::{JsObject, JsValue};
 pub use session::{Clearance, Outcome, Sink, Stage};
-pub use solver::{FetchedPage, Options, PageSource, Turnstile};
+pub use solver::{FetchedPage, Observe, Options, PageSource, Turnstile};
 pub use stage2::replay::Answers;
 pub use url::Url;
 pub use wreq::StatusCode;

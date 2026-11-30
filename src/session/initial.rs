@@ -6,9 +6,9 @@ use std::mem;
 use anyhow::{Context, Result};
 use url::Url;
 
-use super::Sink;
 use super::timing::Timer;
 use super::widget::Embedding;
+use super::{Observe, Sink};
 use crate::browser::Page;
 use crate::challenge::program::{ExtractedProgram, PreparedSession};
 use crate::challenge::state::{Intervals, ScriptState};
@@ -196,6 +196,7 @@ impl EmbeddingPage {
 pub(crate) async fn render_page(
     client: &BrowserClient,
     sink: &dyn Sink,
+    observe: Option<&dyn Observe>,
     page: &Page,
     document: PageDocument,
     widget: Option<&Widget>,
@@ -217,6 +218,7 @@ pub(crate) async fn render_page(
         document.referrer_policy,
         page,
         Embedding::Site,
+        observe,
     )
     .await?;
     Ok(EmbeddingPage::new(
@@ -231,7 +233,12 @@ pub(crate) async fn render_page(
 }
 
 /// Fetches the loader at `url`, timing it through the last body byte and rounding the duration
-/// as browser resource timing does. `facts` say how the browser reports it.
+/// as browser resource timing does. `facts` say how the browser reports it, and `observe`, if
+/// any, receives the build and route the loader carries.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct input of the fetch"
+)]
 pub(crate) async fn fetch_loader(
     client: &BrowserClient,
     url: Url,
@@ -240,6 +247,7 @@ pub(crate) async fn fetch_loader(
     policy: ReferrerPolicy,
     facts: &Page,
     embedding: Embedding,
+    observe: Option<&dyn Observe>,
 ) -> Result<(ApiScript, LoadTiming)> {
     let referer = policy.referrer(page, &url);
     let timer = Timer::start();
@@ -268,6 +276,9 @@ pub(crate) async fn fetch_loader(
     };
     let timeline = facts.loader_timeline(embedding);
     let script = ApiScript::from_source(url, &source, response, timeline, client.engine())?;
+    if let Some(observe) = observe {
+        observe.cf_build(&script.build, &script.variant);
+    }
     Ok((script, timing))
 }
 

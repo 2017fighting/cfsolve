@@ -14,6 +14,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 use wreq::header::USER_AGENT;
+use wreq_util::Platform;
 
 use crate::challenge::state::Intervals;
 use crate::embedding_page::extra_params::Timeline;
@@ -164,6 +165,35 @@ impl Browser {
             Self::configure(fingerprint, answers, challenge_page_answers)
         };
         load().map_err(Error::Config)
+    }
+
+    /// The `User-Agent` every request of a solve sends. A clearance is valid only for requests
+    /// that send this exact value from the same IP address. Empty when the profile inherits the
+    /// emulated browser's agent instead of naming one in `transport.headers`.
+    #[must_use]
+    pub fn user_agent(&self) -> &str {
+        self.transport
+            .headers
+            .get(USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    }
+
+    /// The platform the profile's transport emulates, as the fingerprint names it.
+    #[must_use]
+    pub fn platform(&self) -> Platform {
+        self.transport.platform
+    }
+
+    /// Checks the profile the way a solve would before sending anything: builds a client from
+    /// the transport, which validates the header orders against the request headers, then drops
+    /// it. Loading a profile alone does not catch a bad header order; this does, without network
+    /// access, so a service can refuse to start on it.
+    pub fn verify(&self) -> Result<(), Error> {
+        self.transport
+            .client(None, None)
+            .map(|_| ())
+            .map_err(Error::Config)
     }
 
     fn configure(
@@ -461,6 +491,15 @@ mod tests {
                 "{} names no stored answers",
                 path.display()
             );
+            // The service reports and solves with this agent; an empty one would be unusable.
+            assert!(
+                !browser.user_agent().is_empty(),
+                "{} names no User-Agent",
+                path.display()
+            );
+            browser
+                .verify()
+                .unwrap_or_else(|error| panic!("{} does not verify: {error:#}", path.display()));
         }
     }
 }

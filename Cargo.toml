@@ -10,6 +10,31 @@ autotests = false
 name = "solver_profile"
 required-features = ["internals"]
 
+# The server binary needs the HTTP layer, which is behind the `server` feature. Without this
+# section, auto-discovery would try to build it under every feature combination.
+[[bin]]
+name = "cfsolve-server"
+path = "src/bin/cfsolve-server/main.rs"
+required-features = ["server"]
+
+# The capture proxy uses `cfsolve::capture` and the deobfuscator uses `cfsolve::deobfuscate`,
+# both behind the `internals` feature. Without these sections, `cargo build --no-default-features
+# --bins` fails on them.
+[[bin]]
+name = "capture-proxy"
+path = "src/bin/capture-proxy/main.rs"
+required-features = ["internals"]
+
+[[bin]]
+name = "cfsolve"
+path = "src/main.rs"
+required-features = ["internals"]
+
+# Generates `docs/api/openapi.yaml` from the contract types and checks the API documents.
+[[example]]
+name = "check_api_docs"
+required-features = ["contract"]
+
 # Without default features, the library is the solver alone: `Browser`, `Options`, `Outcome`
 # and `Error`. The tools in this repository use the rest.
 [features]
@@ -26,6 +51,12 @@ internals = [
     "dep:rustls-native-certs",
     "dep:tokio-rustls",
 ]
+# The HTTP service (`cfsolve-server`) in `src/server/`: five routes, JSON in and out, bearer
+# authentication, the queue and proxy locks, retry, and structured JSON logs.
+server = ["contract", "dep:axum", "dep:subtle", "dep:tracing", "dep:tracing-subscriber"]
+# The API contract types in `src/contract/`, from which `docs/api/openapi.yaml` is generated.
+# The server, the acceptance harness, and the document check share them.
+contract = ["dep:schemars"]
 
 [dependencies]
 anyhow = "1.0.104"
@@ -76,6 +107,24 @@ http-body-util = { version = "0.1", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging", "ring"], optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"], optional = true }
 rcgen = { version = "0.14", features = ["x509-parser"], optional = true }
+
+# The HTTP service. `json` brings `serde_path_to_error`, `tokio` brings hyper-util's server. The
+# `tracing`/`tower-log` defaults stay off: the service installs one subscriber of its own.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "matched-path", "original-uri"], optional = true }
+# Constant-time comparison of the bearer token.
+subtle = { version = "2.6", optional = true }
+# Structured JSON logs: one object per line. `env-filter` reads `LOG_LEVEL`.
+tracing = { version = "0.1", default-features = false, optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "env-filter", "ansi"], optional = true }
+# JSON Schemas for the contract types, from which the OpenAPI document is written.
+schemars = { version = "=1.2.1", default-features = false, features = ["derive"], optional = true }
+
+[dev-dependencies]
+# `start_paused` for the queue and lock-order tests, which finish timeouts instantly.
+tokio = { version = "1", features = ["test-util"] }
+# One-shot requests against the router in the handler tests.
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
 
 # `CLOCK_MONOTONIC`, the time base Chrome's `performance.now()` is derived from.
 [target.'cfg(unix)'.dependencies]

@@ -153,7 +153,7 @@ docker run --rm \
   --cap-drop ALL \
   -e HOST=0.0.0.0 -e PORT=8080 \
   -e MAX_CONCURRENCY=4 \
-  -e DEFAULT_PROFILE=safari-26-ios \
+  -e DEFAULT_PROFILE=chrome-158-windows \
   cfsolve-server:dev
 ```
 
@@ -211,21 +211,21 @@ orchestrator, a direct-connect solve would silently leave through a hidden proxy
   startup-time clear is the backstop.
 - `NO_PROXY` is harmless and left alone.
 
-## Environment variables (placeholder — names pending 04a/04b)
+## Environment variables
 
-> **名字以 04a/04b 定稿为准.** None of these exist in code yet. The names come from ticket 05 §4,
-> ticket 08 and the 04b text; defaults come from 02 §6. Ticket 08 is the one that reads them.
+Names and defaults match `src/server/config.rs` (ticket 08). `DEBUG_ARTIFACTS_DIR` is the only
+row not yet read by code — ticket 07b decides it.
 
 | Variable | Default | Unit | Meaning | Where decided |
 | --- | --- | --- | --- | --- |
-| `HOST` | `0.0.0.0` | — | Listen address | 05 §4 (name placeholder) |
-| `PORT` | `8080` | — | Listen port (matches `EXPOSE`) | 05 §4 (name placeholder) |
-| `DEFAULT_PROFILE` | `safari-26-ios` | — | Profile used when a request omits `profile`; must pass `Browser::read` at startup | 04a item 7 |
+| `HOST` | `0.0.0.0` | — | Listen address | 05 §4 |
+| `PORT` | `8080` | — | Listen port (matches `EXPOSE`) | 05 §4 |
+| `DEFAULT_PROFILE` | `chrome-158-windows` | — | Profile used when a request omits `profile`; must pass `Browser::read` + `verify` at startup, else the server refuses to start | 04a item 7, 08 (d) |
 | `MAX_CONCURRENCY` | `4` | solves | In-flight solves per replica; **derive from memory limit**, see above | 02 §6, 05 §4 |
 | `QUEUE_LIMIT` | `32` | requests | Bounded wait queue; beyond it → `429 queue_full` + `Retry-After` | 02 §6, 04b item 4 |
-| `SOLVE_TIMEOUT_MS` | `60000` | ms | Default per-solve timeout (request `maxTimeout` overrides); clamped 35 000–180 000 | 02 §6, 04a item 8 |
+| `SOLVE_TIMEOUT_MS` | `60000` | ms | Default per-solve timeout (request `max_timeout` overrides); clamped 35 000–180 000 | 02 §6, 04a item 8 |
 | `QUEUE_TIMEOUT_MS` | `30000` | ms | Max time a request may wait in the queue → `503 queue_timeout` | 02 §6, 04b item 4 |
-| `LOG_LEVEL` | `info` | — | `RUST_LOG` style filter. (Dockerfile currently sets `RUST_LOG=warn` as a placeholder; 07a decides whether `LOG_LEVEL` or `RUST_LOG` is the public name.) | 07a |
+| `LOG_LEVEL` | `info` | — | `RUST_LOG`-style filter for the JSON logs | 07a |
 | `CFSOLVE_SERVER_TOKEN` | unset | — | Bearer token. Unset = no auth + startup warning; set = missing/wrong `Authorization` → `401 unauthorized` | 04b item 2b |
 | `DEBUG_ARTIFACTS_DIR` | unset | path | When set, enable artifact capture into this directory (≈ 7.6 MiB / 41 files per solve, challenge path). Mount `/data`. Default unset = `sink = None`, nothing written. | 02 §4, 07b |
 
@@ -233,44 +233,49 @@ Not configurable (deliberately): the BoringSSL per-request timeout (30 s, `src/h
 the internal retry count (1, `Network`/`Rejected` only, 04b 2a), the profile directory (`/app/profiles`,
 baked).
 
-## Smoke test (ticket 05 §6 — **未测**, waits for 08)
+## Smoke test (ticket 05 §6)
 
-Prerequisites: the image is built with `BIN=cfsolve-server`; the container can reach
-`challenges.cloudflare.com` directly (no `*_PROXY` in its environment). Run from inside the
-container's network namespace so that "直连" is really tested:
+Run before publishing an image. Three groups: liveness, **proxy honesty** (the one that catches
+a silent fallback), and one real solve. Steps 1–4 need no network beyond the container itself;
+step 5 needs direct egress to `challenges.cloudflare.com` and no `*_PROXY` in the environment.
 
 ```sh
 docker run -d --name cfsolve-smoke -p 8080:8080 cfsolve-server:dev
-docker exec cfsolve-smoke sh -c 'env | grep -i _proxy'      # expect: no output
+H=http://127.0.0.1:8080
+post() { curl -sS -o /tmp/body -w '%{http_code}\n' -H 'Content-Type: application/json' -d "$2" "$H$1"; echo '  ' "$(head -c 160 /tmp/body)"; }
 
-# 1. Discovery
-docker exec cfsolve-smoke sh -c 'wget -qO- http://127.0.0.1:8080/' | head -c 400
-#   expect JSON with "version", "cfsolve_version", "cf_build", "profiles":[…3 entries…]
+docker exec cfsolve-smoke sh -c 'env | grep -i _proxy'   # expect: no output
 
-# 2. Health
-docker exec cfsolve-smoke sh -c 'wget -qO- http://127.0.0.1:8080/health'
-#   expect 200; shape per ticket 07
+# 1. Discovery, liveness, readiness — all 200
+curl -sS $H/ | head -c 300                                   # version / cfsolve_version / cf_build / profiles[3]
+curl -sS $H/health                                           # {"status":"ok"}
+curl -sS $H/ready                                            # {"ready":true,"profiles_loaded":3,…}
 
-# 3. Turnstile, direct from inside the container, with the baked-in profile.
-#    sitekey is read off the debug page each time (it rotates); the page renders its widget
-#    from script, so pageSource must be "blank".
-SITEKEY=$(docker exec cfsolve-smoke sh -c \
-  "wget -qO- https://debug.challenges.cloudflare.com/ | grep -o 'TURNSTILE_SITE_KEY *= *\"[^\"]*\"' | cut -d'\"' -f2")
-docker exec cfsolve-smoke sh -c "wget -qO- --header='Content-Type: application/json' \
-  --post-data='{\"url\":\"https://debug.challenges.cloudflare.com/\",\"sitekey\":\"$SITEKEY\",\"pageSource\":\"blank\",\"proxy\":\"direct\",\"profile\":\"safari-26-ios\"}' \
-  http://127.0.0.1:8080/turnstile"
-#   expect 200 with a token (~795 bytes, starts with "1."). Retry once on
-#   upstream_unreachable: ~1/3 of connects to that origin end in `unexpected EOF`
-#   (docs/usability-test-2026-11-30.md).
+# 2. Proxy honesty — wreq silently ignores schemes it does not know and connects direct.
+#    The service must reject them before they reach wreq. A 200 here means the proxy was skipped.
+post /turnstile '{"url":"https://debug.challenges.cloudflare.com/","sitekey":"0x4AAAAAAAA","page_source":"blank","proxy":"ftp://x:1"}'
+#   expect 400 invalid_proxy
+post /turnstile '{"url":"https://debug.challenges.cloudflare.com/","sitekey":"0x4AAAAAAAA","page_source":"blank","proxy":"direct"}'
+#   expect 200 with a token (proves "direct" really is direct — this is the baseline for the next line)
+post /turnstile '{"url":"https://debug.challenges.cloudflare.com/","sitekey":"0x4AAAAAAAA","page_source":"blank","proxy":"http://127.0.0.1:1"}'
+#   expect 502 upstream_unreachable (nothing listens on port 1). If this returns 200, the proxy was bypassed.
+
+# 3. Input validation
+post /clearance/from-response '{"url":"https://example.com/","html":"<html></html>","proxy":"direct"}'   # expect 400 missing_set_cookies
+post /turnstile '{}'                                                                                     # expect 400 proxy_required (or invalid_request)
+post /turnstile '{"url":"https://example.com/","proxy":"direct","profile":"nope"}'                        # expect 400 unknown_profile + details.available_profiles
+
+# 4. Auth (only if CFSOLVE_SERVER_TOKEN is set): 401 without, 200 with. /health stays 200 without.
+
+# 5. Real solve, direct, baked-in profile (retry once on upstream_unreachable: ~1/3 of connects
+#    to that origin end in unexpected EOF, see docs/usability-test-2026-11-30.md).
+SITEKEY=$(curl -sS https://debug.challenges.cloudflare.com/ | grep -o '0x4[A-Za-z0-9_-]\{20,\}' | head -1)
+post /turnstile "{\"url\":\"https://debug.challenges.cloudflare.com/\",\"sitekey\":\"$SITEKEY\",\"page_source\":\"blank\",\"proxy\":\"direct\",\"profile\":\"chrome-158-windows\"}"
+#   expect 200; token ~795 bytes starting with "1."
 
 docker rm -f cfsolve-smoke
 ```
 
-`wget` is not in the runtime image; either `docker cp` a static `wget`/`curl` in, run the
-`wget` calls from the host against the published port (then the "直连" part is about the host,
-not the container), or add a `curl` package to a `-debug` image variant. The exact request
-field names (`pageSource`, the direct-connect sentinel for `proxy`) are 04a's to finalise.
-
-Record with the result: image digest, `GET /` body, `GET /health` status, whether the token
-was obtained on the first or second try, and the wall time of the `/turnstile` call
-(expected ~8–12 s).
+`curl` is not in the runtime image; run every call from the host against the published port, or
+`docker cp` a static `curl` in. Field names are snake_case (`page_source`, `cf_clearance`,
+`max_timeout`); see `docs/api/API.md`.
