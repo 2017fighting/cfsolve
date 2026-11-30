@@ -10,8 +10,23 @@ fetch or the HTML of the page.
 
 ## Browser profiles
 
-cfsolve impersonates a specific browser, described by a profile file. One is
-included: `profiles/safari-26-ios.json` (Safari on iPhone).
+cfsolve impersonates a specific browser, described by a profile file. Three are
+included:
+
+| Profile | User-Agent it sends | Source |
+| --- | --- | --- |
+| `profiles/safari-26-ios.json` | Safari 26.6.3 on iPhone | Upstream cfsolve. |
+| `profiles/chrome-158-windows.json` | Chrome 158 on Windows | Self-captured 2026-11-28 from a real Chrome 158 through `capture-proxy`; its Turnstile token has been accepted by siteverify. |
+| `profiles/chrome-149-linux.json` | Chrome 152 on Linux | The [cfsolve-python](https://github.com/iqbalmh18/cfsolve-python) fork, MIT. |
+
+Each profile fixes one User-Agent, and a `cf_clearance` cookie is only accepted
+from the same IP address and User-Agent. Pick the profile that matches the
+requests you will send afterwards, and use its User-Agent verbatim.
+
+`chrome-158-windows` has two things to know. Its transport emulates `chrome_149`,
+since that is the newest ClientHello the engine ships, while its User-Agent and
+`sec-ch-ua` headers say 158. It also names no `challenge_page_answers`, so a
+challenge-page solve reuses its widget `answers`.
 
 Each profile references recorded responses to the challenge's browser checks,
 stored as JSON in a directory. Keep each profile with its directory when you

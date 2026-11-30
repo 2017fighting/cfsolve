@@ -16,6 +16,12 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
 
 **每个会话都应参考的材料**
 
+- 本 effort 自己的研究与审查：`.scratch/cfsolve-server/research/`（01 输入要求、02 资源画像、03 profile 移植、
+  03b 实测、**08 选型调研**——框架/proxy 键锁/`Stage` 方案/目录结构/测试策略，每条带文件:行号）与
+  `reviews/`（一致性、范围）。
+- `docs/api/endpoints.md`（04a）与 `docs/api/errors-and-backpressure.md`（04b）：**契约草稿**，08 定稿为 `docs/api/API.md`。
+- `docs/deploy.md` + `Dockerfile`（05 提前段，已实测：147.8 MiB / 冷构建 322 s / cache 后 18.5 s）。
+
 - `docs/api/` 与 `docs/impl/cfsolve-parity.md`（在 `~/clone/FlareSolverr`）——**不是契约，是需求清单**：
   它逐条列出 cfsolve 作为后端能覆盖与不能覆盖的行为，以及四个包不住的缺口。读它比重新推导快。
 - `~/clone/cfsolve-python/README.md`——同源分叉的 Python 封装：多 profile 枚举、`cookie_dict()`、
@@ -28,6 +34,7 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
   重试叠重试（外层 5 次 × 内层 3 次），`proxy` 格式被拆散重拼三次——都是要避的。
 - `docs/usability-test-2026-11-30.md`——本仓库实测数据：每次 solve 8–12 s、7.6–9 MB 调试产物
   （两次实测，取决于 CF 响应体积）、约 1/3 的 `challenges.cloudflare.com` 连接会 `Network` 失败。
+  03b 的 9 次直连实测 0 次连接失败——抖动是真实存在但不是每次都遇到，调用方对 `Error::Network` 的重试不能省。
 
 **charting 时已锁定的约束（不必再讨论）**
 
@@ -51,9 +58,10 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
 - 调用方要求「解盾与取单同代理同 session」：服务不接管这个 session，只交回凭证。
 - 抓包里「有效但非最新」的 clearance 照样被 429 挑战 —— 这是不缓存的决定性证据。
 
-**go/no-go**：「多 profile 内置」与「整链验收」都压在一张票上——[把 chrome profile 移植进本仓库](issues/03-task-port-chrome-profile.md)。
-它实测失败（Chrome profile 对当前 CF 构建已过期）则本图暂停，转为 profile 采集 effort（Out of scope）。
-本仓库即 fork，不追上游（上游作者已声明不再维护）。
+**go/no-go**：[把 chrome-158-windows profile 移植进本仓库](issues/03-task-port-chrome-profile.md) 已 **GO**（2026-11-30）。
+`chrome-158-windows` 是用户 11-28 自录的，UA 与 SL 抓包逐字相同；widget 与 cf_clearance 两条路径都实测通过。
+它的 cf_clearance 路径用的是 widget answers 的回落，目前可用；若将来 CF 收紧，补录 challenge-page answers
+是第一修复手段（用户在 `~/work/cloudflare_turnstile_solver` 有可复现的采集管线）。本仓库即 fork，不追上游。
 
 ## Decisions so far
 
@@ -68,6 +76,40 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
   建议 `MAX_CONCURRENCY=4`、单次超时 60 s（clamp 35–180 s，下限来自每请求 30 s 硬超时）、
   队列 32、每副本 CPU 1/4、内存 1 Gi/2 Gi。取消不泄漏 fd，但 `deep_stack` 的分离线程会让
   解除尾巴多占 ~225 MiB，需算进 limit。`Options.sink = None` 完全安全，省 7.6 MiB/次产物但不省内存。
+- [把 chrome-158-windows profile 移植进本仓库，并确认它对当前 CF 构建可用](issues/03-task-port-chrome-profile.md):
+  **GO**。三份 profile 入仓（`safari-26-ios` / **`chrome-158-windows`（自录，UA = SL 抓包）** / `chrome-149-linux`），
+  `Browser::read` 全过。直连实测 9 次 0 失败：chrome-158-windows widget 3/3、**cf_clearance 3/3（首次实测）**，
+  交叉验证带 cookie+UA → 200、换 UA → 403。它的 11 键无 `challenge_page_answers`，回落到 `answers`
+  在 challenge page 路径上没被拒；`chrome_149` transport × UA 158 的错位也没被拒——两条都是一致性债。
+  未跑 429 整链（留给 06a/06b）。新工具 `examples/profile_check.rs`。
+- [API 契约（二）：错误码、背压、鉴权、重试边界](issues/04b-grilling-errors-and-backpressure.md):
+  契约正文在 `docs/api/errors-and-backpressure.md`（错误响应形状 + **22 条**码表闭集 + 鉴权 + 队列 +
+  重试边界 + proxy 规范化 + 版本字段）。`proxy` 必填、直连哨兵 `"direct"`、格式必须服务自己验
+  （wreq 对未知 scheme 静默退回直连）；`profile` 只收名字；`retryable` 按 `(code, endpoint)` 算，
+  `retry_with` 区分「原样重发」与「重新拿输入」，from-response 的事后错误一律 `retry_with: refetch_input`；
+  重试只到 `Stage::Clearance` 之前，其后一切失败报 `clearance_submit_unknown` 且不重试；排队预算与
+  `max_timeout` 分开计时，锁序为「先 proxy 锁后槽位」；`Retry-After = clamp(ceil((depth+1)/MAX_CONCURRENCY
+  × mean_solve_ms/1000), 1, 60)`；鉴权 Bearer 可选 + 探针豁免；`cf_build` 需要库新增 `Observe` 钩子
+  才能报出来。命名已随 04a 改为 snake_case；body 上限 8→4 MiB。
+- [API 契约（一）：端点形状、输入、成功响应](issues/04a-grilling-endpoint-shape.md):
+  契约正文在 `docs/api/endpoints.md`。六个端点无 `/v1`：`GET /`、`GET /health`、`GET /ready`、
+  `POST /turnstile`、`POST /clearance`、`POST /clearance/from-response`；profile 列表只在 `GET /`
+  （含逐字 `user_agent`，选择规则 = 调用方后续请求能用的 UA）。`proxy` 是字符串 + `"direct"` 哨兵，
+  回显 `proxy_host`；`profile` 只收名字，省略 = env 默认；`max_timeout` 默认 60 s、clamp 35–180 s、
+  从拿到槽位起算、回显 `max_timeout_applied`。`/turnstile` 的 `page_source` 三态且**只回 `token`**；
+  `/clearance` 只支持 GET 导航、默认不回 `page`；`/clearance/from-response` 的 `set_cookies` **必填**
+  （`400 missing_set_cookies`）且**默认回 `page`**（clearance form 的响应，status 可能 4xx/5xx）。
+  成功响应公共字段 `profile`/`user_agent`/`proxy_host`/`attempts`/`started_at`/`finished_at`/
+  `duration_ms`/`queue_wait_ms`；cookie 盾回 `cf_clearance` + 结构化 `cookies[]` + `cookie_header`。
+  `page.html` 上限 2 MiB 按字符截断，请求 body 上限 4 MiB。**JSON 字段一律 snake_case**（用户定，
+  推翻 04b 初稿的 camelCase）；**openapi 由 Rust 类型生成**，契约类型放 lib 的 `contract` feature 模块，
+  schemars/utoipa 不进默认依赖（推荐 schemars）。`GET /ready` 就绪 200 / 未就绪 503，不做 canary。
+- [可观测性：health、日志、脱敏、请求 id](issues/07a-grilling-health-logging.md):
+  结构化 JSON 日志（tracing JSON fmt，固定字段 `request_id`/`kind`/`profile`/`proxy_host`/`status`/
+  `duration_ms`/`queue_wait_ms`/`attempts`/`code`/`error_chain`）；**每 stage 一行**（走 `Observe::stage` 回调）
+  + 结束一行摘要 + 失败一行详情；凭据脱敏用统一 pure function `redact_proxy`（去 `user:pass@`），
+  原始 proxy 字符串绝不进日志宏；`X-Request-Id` 透传（校验可打印 ASCII ≤ 128）或生成 16 字节 hex，
+  进日志也回响应头。
 
 ## Not yet specified
 
@@ -83,8 +125,9 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
 - **从零采集新的浏览器 profile**：本图只移植现成的 chrome profile（03）。
 - **`sessions.*` 与服务端 cookie jar**：服务无状态（决定见 `docs/adr/0002`）。
 - **推送镜像到 harbor / CI 加 docker job**：上线运维。Dockerfile 放仓库根，镜像名与 tag 由部署方定。
-- **profile 过期后的重新采集**：人工开浏览器跑 `capture-proxy`，是另一个 effort。本图只负责把
-  `Unsupported` 变成可观测信号（07）。
+- **profile 过期后的重新采集**：人工开浏览器跑 `capture-proxy`。用户在 `~/work/cloudflare_turnstile_solver`
+  已有可复现的采集管线（`scripts/profile-capture.sh`，157 s；外部浏览器路线见其 `docs/analysis/capture-runbook.md`），
+  是另一个 effort。本图只负责把 `Unsupported` 变成可观测信号（07b）。
 - **同步上游 cfsolve**：上游作者已声明不再维护，本仓库即 fork。
 - **代发任意请求（`method`/`body`/`headers`）**：tokenfive 的 `send_py` 那种能力。cfsolve 的 `FetchedPage`
   没有 method/body 入口，且它把服务变成 open relay。POST 触发的挑战让调用方自己发、把页面交过来。
