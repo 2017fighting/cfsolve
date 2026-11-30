@@ -110,6 +110,15 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
   + 结束一行摘要 + 失败一行详情；凭据脱敏用统一 pure function `redact_proxy`（去 `user:pass@`），
   原始 proxy 字符串绝不进日志宏；`X-Request-Id` 透传（校验可打印 ASCII ≤ 128）或生成 16 字节 hex，
   进日志也回响应头。
+- [实现 cfsolve-server：HTTP 层、并发闸、重试、错误映射](issues/08-task-implement-server.md):
+  **已实现，325 测试全过**。`src/server/` 十个文件整棵 `server` feature（**不带 `internals`**，实现下来用不到）；
+  `src/contract/` 类型 + schemars 生成 `docs/api/openapi.yaml`；axum 0.8.9 零新增运行时 crate。
+  lib 改动：`Observe { stage, cf_build }` trait 挂进 `Options`（`#[non_exhaustive]`）、`Error::stage()` +
+  anyhow 链上的 `AtStage` 标记（sticky 覆盖 clearance 之后整段，`scan()` 穿透 marker 且链文本不变）、
+  `Browser::{user_agent, platform, verify}`。顺手修了 master 上三处 `--no-default-features` 编不过的地方
+  （`benchmark.rs` 调门控 re-export、`capture-proxy` 与 `cfsolve` 主 bin 缺 `required-features`）。
+  裁定：`Rejected{stage: Clearance}` → `cloudflare_rejected`（明确拒绝，重发不会多提交）；超时/断连落在
+  Clearance 之后 → `clearance_submit_unknown`。`docs/api/API.md` 19 章合并定稿；`check_api_docs` 校验示例与码表。
 
 ## Not yet specified
 
