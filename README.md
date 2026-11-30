@@ -1,12 +1,19 @@
 # cfsolve
 
-cfsolve is a Rust library and command line tool that solves Cloudflare Turnstile
-widgets and challenge pages without a headless browser. It returns a Turnstile
+cfsolve is a Rust library, a command line tool, and an HTTP service that solve Cloudflare
+Turnstile widgets and challenge pages without a headless browser. They return a Turnstile
 token for widgets or a `cf_clearance` cookie for challenge pages.
 
 Turnstile widgets can be solved using the page URL, the sitekey, and optionally the
 page's HTML (this should not be required in most cases).  Challenge pages require a direct
 fetch or the HTML of the page.
+
+| You want… | Read |
+| --- | --- |
+| To **deploy** the HTTP service | [`docs/deployment.md`](docs/deployment.md) |
+| To **call** it from a crawler | [`docs/client-guide.md`](docs/client-guide.md) |
+| The exact API contract | [`docs/api/API.md`](docs/api/API.md) + [`docs/api/openapi.yaml`](docs/api/openapi.yaml) |
+| How the image is built, with measurements | [`docs/deploy.md`](docs/deploy.md) |
 
 ## Browser profiles
 
@@ -44,6 +51,32 @@ compiler, libclang, and Git (to patch and build BoringSSL).
 ```sh
 cargo build --release --bin challenge
 ```
+
+## HTTP service
+
+`cfsolve-server` wraps the library in a stateless HTTP service for crawlers: three
+POST endpoints (`/turnstile`, `/clearance`, `/clearance/from-response`), one GET for
+discovery (`/` lists the built-in profiles and the exact User-Agent each sends), plus
+`/health`, `/ready` and `/metrics`. Every request carries its own `proxy` and `profile`;
+the service keeps nothing between requests.
+
+```sh
+cargo build --release --features server --bin cfsolve-server
+PORT=8080 ./target/release/cfsolve-server
+
+curl -s localhost:8080/ | jq '.profiles[].name'
+curl -s localhost:8080/turnstile -H 'Content-Type: application/json' -d '{
+  "url": "https://example.com/login", "page_source": "blank", "sitekey": "0x4AAA…",
+  "proxy": "direct", "profile": "chrome-158-windows"}' | jq -r .token
+```
+
+`/clearance/from-response` is the one to know about: hand it a `429` or `403` challenge
+page your own request just received and the service submits the clearance form for you,
+returning the origin's response to that submission as `page`. It was verified end to end
+against a site with both a Turnstile form and a managed challenge on the same POST.
+
+Configuration is environment only (`MAX_CONCURRENCY`, `QUEUE_LIMIT`, `CFSOLVE_SERVER_TOKEN`,
+…); the container image is 149.5 MiB. See [`docs/deployment.md`](docs/deployment.md).
 
 ## Command line tool
 

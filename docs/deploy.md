@@ -1,9 +1,9 @@
-# Deploying cfsolve-server
+# 构建测量与镜像内部
 
-Status: **draft**, pre-work for ticket [05](../.scratch/cfsolve-server/issues/05-task-container-image.md)
-(items 1–3). Items 4 (env contract) and 6 (smoke against the real server) wait for 04a / 08.
-Everything marked **measured** was run on 2026-11-30 on the host described under
-[Build baseline](#build-baseline); everything marked **未测** has not been executed.
+这是 ticket 05 的**构建笔记**：镜像怎么分层、体积与耗时的测量方法、运行时布局的依据。
+**部署请看 [`deployment.md`](deployment.md)，调用请看 [`client-guide.md`](client-guide.md)。**
+本文的数字是 2026-11-30 在下文「Build baseline」描述的那台机器上量的；标 **measured** 的是跑过的，
+标 **未测** 的没跑。
 
 ## Summary
 
@@ -12,13 +12,13 @@ Everything marked **measured** was run on 2026-11-30 on the host described under
 | Dockerfile | `Dockerfile` at the repository root, two stages (`builder` → `runtime`) | measured |
 | Build context exclusions | `.dockerignore` | measured |
 | Image (runtime stage) | `debian:bookworm-slim` + `ca-certificates` + `libstdc++6` + binary + `profiles/` | measured |
-| Image size | **147.8 MiB** (`docker image inspect` .Size = 154 934 840 B; `docker image ls` shows 155 MB) | measured |
-| Release binary, stripped | **19 313 872 B (18.4 MiB)**; unstripped `target/release/challenge` is 24 043 848 B | measured |
+| Image size | **149.5 MiB** with `cfsolve-server` (156 762 030 B); the earlier `challenge`-CLI build was 147.8 MiB | measured |
+| Release binary, stripped | **20.6 MB** (`cfsolve-server`); the CLI was 19.3 MB | measured |
 | `profiles/` in image | 701 009 B, 3 profiles (`chrome-149-linux`, `chrome-158-windows`, `safari-26-ios`) | measured |
-| Cold build (no cache at all) | **322 s** wall, of which `cargo build` 278 s | measured |
+| Cold build (no cache at all) | **381 s** wall for `cfsolve-server` (322 s for the CLI build) | measured |
 | Incremental build, one line in `src/` changed | **~13–19 s** with the BuildKit cache mount; **271 s** without it | measured |
 | Fully cached rebuild (nothing changed) | < 1 s | measured |
-| Binary in image | `challenge` (the CLI). **TODO(08): switch to `cfsolve-server`** | — |
+| Binary in image | `cfsolve-server` (`ARG BIN`, `--features server`) | measured |
 
 ## Image shape
 
@@ -54,7 +54,7 @@ Why these choices (ticket 05 §1):
 - **`profiles/` is baked, not mounted.** `Browser::read` resolves `answers.json` relative to
   the profile JSON's parent directory (`src/browser.rs:144`), so `profiles/<name>.json` and
   `profiles/<name>/` must travel together; the image keeps that layout under `/app/profiles/`.
-  Ticket 08 will read every built-in profile at startup and refuse to start if any fails,
+  The server reads every built-in profile at startup and refuses to start if any fails,
   which only makes sense if the set is fixed by the image. Mounting would re-introduce
   "listed in `GET /` but not actually loadable".
 - **Read-only root filesystem is viable.** Nothing writes at runtime by default: `Options.sink`
@@ -71,11 +71,8 @@ first build only) and for `apt`; **not** for BoringSSL sources (vendored in-tree
 files, not a submodule).
 
 ```sh
-# Production image. BIN=cfsolve-server once ticket 08 lands (the Dockerfile default is
-# `challenge` today; see the TODO at its top).
-docker build -t cfsolve-server:dev .
-
-docker build --build-arg BIN=cfsolve-server -t cfsolve-server:0.1.0 .
+# Production image (ARG BIN defaults to cfsolve-server)
+docker build -t cfsolve-server:0.1.0 .
 
 # Override the registry mirror (default: rsproxy, sparse). Use the upstream index outside
 # mainland China:
@@ -139,8 +136,7 @@ would cut the "changed Cargo.toml" case but not the two cases above.
 | `/data` | uid 10001 | 0755 | only writable path; mount point for `DEBUG_ARTIFACTS_DIR` |
 | uid | 10001 (`cfsolve`, no shell) | — | satisfies `runAsNonRoot` |
 
-Minimal `docker run` for the shape (the server binary does not exist yet; **the command
-below is what ticket 08 will make true, not something that runs today**):
+Minimal `docker run` (see `deployment.md` for the full set of knobs):
 
 ```sh
 docker run --rm \
