@@ -12,8 +12,8 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
 **当前状态（2026-11-30）**：12 张票已闭。服务已实现（`cfsolve-server`，352 测试、clippy 干净、
 镜像 149.5 MiB），契约已定稿（`docs/api/API.md` + 由类型生成的 `openapi.yaml`），harness 可跑
 （`examples/acceptance_harness.rs`），指标与告警口径已定并实现。
-**只剩 06b**：用**住宅代理**对真实 `shield.lionairthai.com` 跑一次，验证「CF 是否重放原始 **POST**」。
-这是全图唯一一个 agent 做不了的假设，也是「能不能替代 tokenfive」的唯一硬证据。
+**06b 已闭（2/2）**：真实两层链在住宅代理上跑通，「CF 是否重放原始 POST」有答案是 **是**——
+`page.status=200` 且 HTML 含站点签发的 `?verify=`，与抓包 #162 同形。**本图已到终点。**
 
 ## Notes
 
@@ -125,7 +125,18 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
   （`benchmark.rs` 调门控 re-export、`capture-proxy` 与 `cfsolve` 主 bin 缺 `required-features`）。
   裁定：`Rejected{stage: Clearance}` → `cloudflare_rejected`（明确拒绝，重发不会多提交）；超时/断连落在
   Clearance 之后 → `clearance_submit_unknown`。`docs/api/API.md` 19 章合并定稿；`check_api_docs` 校验示例与码表。
-- [容器镜像与冒烟](issues/05-task-container-image.md):
+
+- [对真实 SL 跑完整链路（06b）](issues/06b-task-run-acceptance-chain.md):
+  **整链成立 2/2**（decodo 住宅代理，落地 `27.99.x.x`）。盾 A（`shield/verify` 的 403 cookie 盾）
+  由 `POST /clearance` 17–21 s 过掉并拿到表单页；`POST /turnstile` 出 773 字节 token；带 token 发表单
+  得 **429 + `cf-mitigated: challenge`**（与抓包 #148 一致）；`POST /clearance/from-response` 得
+  `page.status=200` + 站点自己的 `Verifying your request…` 页 + **`?verify=`**（与 #162 一致）。
+  **「CF 重放原始 POST」= 是。**
+  两个决定成败的细节：① `set_cookies` 传空时 jar 为空 → CF **400、0 字节**（两次确定性），
+  传第一层的 cookies 即 200——**04a 把它定为必填是对的**；② clearance form 的 action 必须剥掉
+  `__cf_chl*_tk`（浏览器用 `history.replaceState` 抹掉），已加 `without_challenge_token` + 单测，
+  但**未做 A/B 证明单独必要**，保留理由是忠实于浏览器。
+  未验：`verify` 是否被 `AuthFlights` 接受（要加密 body 与 `x-hash`），那是调用方的下一步。- [容器镜像与冒烟](issues/05-task-container-image.md):
   镜像 **149.5 MiB**、冷构建 381 s（比 challenge CLI 版多 1.7 MiB，全是 axum/tracing/schemars）；
   冒烟五组全过——**代理诚实通过**（`ftp://`→`400 invalid_proxy`、`http://127.0.0.1:1`→`502`
   而不是静默直连、`direct` 真解盾 200），鉴权组 401/200 正确，env 10 项与 `config.rs` 全等。
@@ -169,9 +180,7 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
 
 - 多副本下「同 proxy 串行」失效——契约只承诺**同一副本内**串行；届时是按 proxy 做一致性路由，
   还是明确放弃，等部署形态定了才有答案。
-- 06b 的结论会把两件事之一带进来：(a) 若 CF 确实重放原始 POST，`page` 就是可用交付物，契约不用改；
-  (b) 若没有，`page` 只能当「提交回执」用，调用方仍须自己拿 `?verify=`——那要在
-  `docs/api/API.md` 的调用方接入约束里加一段，并重新考虑 `/clearance/from-response` 的价值主张。
+- ~~06b 的结论会带进什么~~ **已回答 (a)**：CF 确实重放原始 POST，`page` 是可用交付物，契约不用改。
 
 ## Out of scope
 

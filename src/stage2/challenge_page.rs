@@ -533,6 +533,11 @@ impl Form {
                 .with_context(|| format!("clearance form value {value:?} is not text"))
         };
         let action = page.join(&text(&self.action)?)?;
+        // A browser erases the challenge token from the address bar with `history.replaceState`
+        // before submitting the form, so it posts to the address without it. Submitting with the
+        // token still attached makes Cloudflare answer 400: observed against
+        // `shield.lionairthai.com` on 2026-11-30, where the action carried `__cf_chl_f_tk`.
+        let action = without_challenge_token(action);
         let fields: Vec<(String, String)> = self
             .fields
             .iter()
@@ -547,10 +552,70 @@ impl Form {
     }
 }
 
+/// Drops the challenge token parameters a browser erases from the address bar before the form is
+/// submitted. `__cf_chl_tk` and its `_f_` sibling are both spelled `__cf_chl…tk`.
+fn without_challenge_token(mut action: Url) -> Url {
+    let is_token = |name: &str| name.starts_with("__cf_chl") && name.ends_with("tk");
+    if !action.query_pairs().any(|(name, _)| is_token(&name)) {
+        return action;
+    }
+    let kept: Vec<(String, String)> = action
+        .query_pairs()
+        .filter(|(name, _)| !is_token(name))
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+    if kept.is_empty() {
+        action.set_query(None);
+    } else {
+        action.query_pairs_mut().clear().extend_pairs(kept);
+    }
+    action
+}
+
 /// A clearance [`Form`] with its values known.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ResolvedForm {
     pub action: Url,
     /// Each input's name and value, in order.
     pub fields: Vec<(String, String)>,
+}
+
+#[cfg(test)]
+mod challenge_token_tests {
+    use super::without_challenge_token;
+    use url::Url;
+
+    fn strip(text: &str) -> String {
+        without_challenge_token(Url::parse(text).unwrap()).to_string()
+    }
+
+    #[test]
+    fn drops_both_spellings_of_the_challenge_token() {
+        assert_eq!(
+            strip("https://a.test/verify?d=x&__cf_chl_tk=abc-1"),
+            "https://a.test/verify?d=x"
+        );
+        assert_eq!(
+            strip("https://a.test/verify?d=x&__cf_chl_f_tk=abc-1"),
+            "https://a.test/verify?d=x"
+        );
+    }
+
+    #[test]
+    fn keeps_every_other_parameter_untouched() {
+        let untouched = "https://a.test/verify?d=ti8s%2BUe%3D%3D&other=1";
+        assert_eq!(strip(untouched), untouched);
+        assert_eq!(
+            strip("https://a.test/verify?__cf_chl_tk=abc&d=y&other=1"),
+            "https://a.test/verify?d=y&other=1"
+        );
+    }
+
+    #[test]
+    fn removes_the_query_when_only_the_token_was_there() {
+        assert_eq!(
+            strip("https://a.test/v?__cf_chl_tk=abc"),
+            "https://a.test/v"
+        );
+    }
 }

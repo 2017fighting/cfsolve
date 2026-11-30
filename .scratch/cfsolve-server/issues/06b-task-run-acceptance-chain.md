@@ -1,7 +1,7 @@
 # 验收 harness（二）：对真实 SL 跑完整链路并标注四分类
 
 Type: task
-Status: ready-for-human
+Status: resolved
 Blocked by: 03, 06a, 09
 
 ## Question
@@ -40,4 +40,33 @@ dummy `queue_timeout`。并发压测**必须**给每个并发槽一个不同的�
 
 ## Answer
 
-<!-- 解决后追加：每一步的实际结果、四分类结论、回填了哪些票 -->
+**整链成立（2/2）。** 2026-11-30 用 decodo 住宅代理（落地 `27.99.x.x`，HKG）跑通：
+
+| 步 | 结果 |
+| --- | --- |
+| 1 `Get/ShieldToken` | 200，`d=ti8sQtUe…` |
+| 2 `POST /clearance` on `shield/verify` | 17–21 s，`cf_clearance` + 表单页（`.cf-turnstile`、`d`、`RVT`）——**这就是盾 A** |
+| 3 `POST /turnstile`（html） | 13–19 s，token 773 字节 |
+| 4 带 token 发表单 | **429 + `cf-mitigated: challenge`**（与抓包 #148 完全一致） |
+| 5 `POST /clearance/from-response` | 21 s，`page.status=200`、6.6 KB、**含 `verify=`** |
+
+**「CF 是否重放原始 POST」有答案了：是。** `page.html` 是站点自己的
+`Verifying your request… | ThaiLionair` 页 + `window.location.replace(...?verify=…)`，与抓包 #162 同形。
+06a 那个「GET 场景下无 verify」的观察因此不是否证，只是没触到 POST 路径。
+
+### 两个决定成败的细节（已回填契约与代码）
+
+1. **`set_cookies` 必须给，这条有决定性证据**：传空数组时 cfsolve 的 jar 为空，提交 clearance form
+   不带第一层的 `cf_clearance`/`__cf_bm`/antiforgery，CF 回 **400、0 字节**（两次，确定性）。
+   把 `/clearance` 返回的 `cookies` 转成 `Set-Cookie` 行传入即 200。**04a 把它定为必填是对的。**
+2. **clearance form 的 action 要剥 `__cf_chl*_tk`**：修复前 action 带
+   `__cf_chl_f_tk=…`，而浏览器用 `history.replaceState` 抹掉后才提交（抓包文档明写）。
+   已在 `src/stage2/challenge_page.rs` 加 `without_challenge_token` + 三个单元测试。
+   **诚实边界**：未做 A/B 证明它单独必要（空 jar 的 400 与它无关）；保留的理由是忠实于浏览器行为。
+
+### 未验
+
+`verify` 是否被 `AuthFlights` 接受（要加密 body 与 `x-hash`）——链路交付到「站点签发 verify」为止。
+这是调用方的下一步，不是本服务的范围。
+
+细节与命令见 [`research/06b-real-chain.md`](../research/06b-real-chain.md)。
