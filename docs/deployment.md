@@ -54,7 +54,7 @@ docker build -t cfsolve-server:0.1.0 .
 # /opt/cfsolve/env
 CFSOLVE_SERVER_TOKEN=<openssl rand -hex 24>
 PROFILES_DIR=/opt/cfsolve/profiles
-HOST=127.0.0.1          # 只监听本机；别的机器要用就走本机的反代或改这里
+HOST=0.0.0.0            # 对外监听；只给本机用就改回 127.0.0.1。没有 token 的请求一律 401
 PORT=8080
 MAX_CONCURRENCY=4
 LOG_LEVEL=info
@@ -82,11 +82,13 @@ stdout_logfile_backups=5
 ```
 
 ```sh
-supervisorctl reread && supervisorctl update cfsolve
-supervisorctl status cfsolve:            # cfsolve:cfsolve_01  RUNNING
-supervisorctl tail -f cfsolve stderr     # 看启动日志：profiles loaded and verified → listening
-curl -s localhost:8080/health            # {"status":"ok"}；/ready 看 profiles_loaded
-# 改了 /opt/cfsolve/env 之后：supervisorctl update cfsolve（会重启进程）
+supervisorctl reread && supervisorctl update cfsolve    # 首次
+supervisorctl status cfsolve:                          # cfsolve:cfsolve_01  RUNNING
+supervisorctl tail -f cfsolve stderr                   # 看启动日志：profiles loaded and verified → listening
+curl -s localhost:8080/health                          # {"status":"ok"}；/ready 看 profiles_loaded
+# 改了 /opt/cfsolve/env 之后：supervisorctl restart cfsolve:（env 只在启动时读，update 不会重启）
+# 注意带冒号的 `cfsolve:` 是组、`cfsolve:cfsolve_01` 是进程；裸 `cfsolve` 在这台机器的 supervisor 3.x 上
+# 被当成进程名，报 ERROR (no such process)。
 ```
 
 验收时做了三件事，都过：`kill -9` 进程后 supervisor 自动拉起（新 pid）；`supervisorctl restart` 正常；
@@ -98,6 +100,8 @@ curl -s localhost:8080/health            # {"status":"ok"}；/ready 看 profiles
 - 机器上若有 `HTTP_PROXY` 之类，服务启动时会自己清掉（启动日志 `cleared proxy environment variables`）。
 - 没有容器的内存保护：supervisor 本身不限内存，`MAX_CONCURRENCY` 就是唯一的闸。要硬限制就用
   systemd 而不是 supervisor（`MemoryMax=2G` + `Restart=on-failure`），或给进程加 `ulimit -v`。
+- 监听在 `0.0.0.0:8080`，机器的防火墙没开（firewalld not running、iptables 无 DROP），所以这个端口对公网直接可达。
+  唯一的闸是 token；不要把 `env` 里的 token 贴到任何公开的地方。
 - 升级：新 tar 包解到 `/opt/cfsolve`（覆盖二进制和 `profiles/`，**不要动 `env` 和 `run.sh`**），然后
   `supervisorctl restart cfsolve:`。
 
