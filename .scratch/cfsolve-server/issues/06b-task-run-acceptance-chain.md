@@ -2,7 +2,7 @@
 
 Type: task
 Status: ready-for-human
-Blocked by: 03, 06a
+Blocked by: 03, 06a, 09
 
 ## Question
 

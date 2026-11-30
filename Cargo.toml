@@ -35,6 +35,14 @@ required-features = ["internals"]
 name = "check_api_docs"
 required-features = ["contract"]
 
+# The acceptance harness: runs the recorded 2026-11-30 chain against a `cfsolve-server` with a
+# local mock for the site's form, a canary against Cloudflare's own test widget, and a
+# concurrency/memory curve. Shares the contract types so its checks cannot drift from the
+# server.
+[[example]]
+name = "acceptance_harness"
+required-features = ["server", "contract"]
+
 # Without default features, the library is the solver alone: `Browser`, `Options`, `Outcome`
 # and `Error`. The tools in this repository use the rest.
 [features]
