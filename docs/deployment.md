@@ -28,26 +28,78 @@ docker build -t cfsolve-server:0.1.0 .
 详细测量（体积分层、构建耗时、为什么不用 alpine/distroless）在
 [`docs/deploy.md`](deploy.md)。
 
-### 不用 Docker：CentOS 7 裸机
+### 不用 Docker：CentOS 7 裸机 + supervisor
 
 生产镜像的二进制**不能**拷出来直接跑在 CentOS 7 上（它要 glibc 2.38 / libstdc++ CXXABI 1.3.9）。
 要用 `Dockerfile.centos7` 另编一份（构建方法与原因见 [`deploy.md` «CentOS 7 裸机构建»），得到
-`cfsolve-server-centos7-x86_64.tar.gz`：已 strip 的二进制 + `profiles/`，解到哪就从哪跑：
+`cfsolve-server-centos7-x86_64.tar.gz`：已 strip 的二进制 + `profiles/`。
+
+2026-11-30 在一台 CentOS 7.9 上按下面的布局部署，supervisor 托管（机器上已有宝塔的 supervisor，
+配置在 `/etc/supervisord.d/*.conf`，日志在 `/home/log/`）。三个文件的副本在仓库 `deploy/` 下
+（`supervisord-cfsolve.conf`、`cfsolve-run.sh`、`cfsolve.env.example`，token 已抹掉）：
+
+```
+/opt/cfsolve/
+├── cfsolve-server      二进制（20 MB）
+├── profiles/           三份 profile，PROFILES_DIR 指到这里
+├── env                 环境变量，mode 600 —— token 在这里
+└── run.sh              supervisor 的 command：. ./env && exec ./cfsolve-server
+/etc/supervisord.d/cfsolve.conf
+/home/log/cfsolve.stdout.log   服务自己的 JSON 日志行（stderr 合并进来）
+```
+
+`run.sh` 这一层是为了 **token 不进 supervisor 配置、不进命令行**（`ps` 里只有 `/opt/cfsolve/cfsolve-server`）：
 
 ```sh
-mkdir -p ~/cfsolve && tar -xzf cfsolve-server-centos7-x86_64.tar.gz -C ~/cfsolve
-CFSOLVE_SERVER_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
-PROFILES_DIR=$HOME/cfsolve/profiles PORT=8080 nohup ~/cfsolve/cfsolve-server > cfsolve.log 2>&1 &
-
-curl -s localhost:8080/health      # {"status":"ok"}
+# /opt/cfsolve/env
+CFSOLVE_SERVER_TOKEN=<openssl rand -hex 24>
+PROFILES_DIR=/opt/cfsolve/profiles
+HOST=127.0.0.1          # 只监听本机；别的机器要用就走本机的反代或改这里
+PORT=8080
+MAX_CONCURRENCY=4
+LOG_LEVEL=info
 ```
+
+```ini
+; /etc/supervisord.d/cfsolve.conf
+[program:cfsolve]
+command=/opt/cfsolve/run.sh
+directory=/opt/cfsolve
+process_name=%(program_name)s_%(process_num)02d
+numprocs=1
+autostart=true
+autorestart=true
+startsecs=5
+startretries=3
+stopsignal=TERM         ; 服务收到 TERM 会取消在途 solve（≤3 s）再退出
+stopwaitsecs=15
+redirect_stderr=true
+stopasgroup=true
+killasgroup=true
+stdout_logfile=/home/log/cfsolve.stdout.log
+stdout_logfile_maxbytes=20MB
+stdout_logfile_backups=5
+```
+
+```sh
+supervisorctl reread && supervisorctl update cfsolve
+supervisorctl status cfsolve:            # cfsolve:cfsolve_01  RUNNING
+supervisorctl tail -f cfsolve stderr     # 看启动日志：profiles loaded and verified → listening
+curl -s localhost:8080/health            # {"status":"ok"}；/ready 看 profiles_loaded
+# 改了 /opt/cfsolve/env 之后：supervisorctl update cfsolve（会重启进程）
+```
+
+验收时做了三件事，都过：`kill -9` 进程后 supervisor 自动拉起（新 pid）；`supervisorctl restart` 正常；
+不带 token `401`、带 token `200`。
 
 - **`PROFILES_DIR` 必须设**：二进制里写死的是编译机的 `/app/profiles`。
 - 内存按 [资源与并发](#资源与并发两个数要一起定) 算：那台机器 free 可用 ~6 GiB、4 核，`MAX_CONCURRENCY` 保持默认 **4**；
   swap 已满、根分区只剩 6 GB，别开 `DEBUG_ARTIFACTS_DIR`。
 - 机器上若有 `HTTP_PROXY` 之类，服务启动时会自己清掉（启动日志 `cleared proxy environment variables`）。
-- 没有容器隔离，`MEMORY_LIMIT`/`--read-only` 那些保护都没有：用 systemd 的 `MemoryMax=2G` +
-  `Restart=on-failure` 补上，或至少用 `ulimit -v`。
+- 没有容器的内存保护：supervisor 本身不限内存，`MAX_CONCURRENCY` 就是唯一的闸。要硬限制就用
+  systemd 而不是 supervisor（`MemoryMax=2G` + `Restart=on-failure`），或给进程加 `ulimit -v`。
+- 升级：新 tar 包解到 `/opt/cfsolve`（覆盖二进制和 `profiles/`，**不要动 `env` 和 `run.sh`**），然后
+  `supervisorctl restart cfsolve:`。
 
 ## 最小启动
 
