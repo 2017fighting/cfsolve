@@ -17,7 +17,7 @@ use crate::challenge::source::InitialRequest;
 use crate::embedding_page::extra_params;
 use crate::embedding_page::page::Widget;
 use crate::engine::Engine;
-use crate::error::{Error, Refused};
+use crate::error::{AnalysisFailedExt, Error, Refused};
 use crate::http::{self, BrowserClient, PageDocument};
 use crate::js::Options;
 use crate::performance_clock::Resolution;
@@ -242,9 +242,15 @@ async fn start_widget<'caller>(
 }
 
 /// Analyzes the probes in the first response's `program`.
+///
+/// Failures here are marked [`AnalysisFailed`](crate::error::AnalysisFailedExt): the program
+/// arrived and parses, but a field the analysis looks for was not in it. That is a different
+/// claim from "this challenge is not one I know", so the service can retry it instead of
+/// reporting a profile that needs updating.
 fn analyze_probes(sink: &dyn Sink, source: &Source, program: &[u8]) -> Result<Analysis> {
-    let analysis =
-        analysis::analyze(source, program).context("analyzing the first response's program")?;
+    let analysis = analysis::analyze(source, program)
+        .context("analyzing the first response's program")
+        .map_err(AnalysisFailedExt::analysis_failed)?;
     sink.json("stage2.json", &analysis.artifact())?;
     let probes = analysis.plan().probes();
     let implemented = probes

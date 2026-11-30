@@ -39,6 +39,11 @@ pub enum Error {
     /// The [`Sink`](crate::Sink) failed to save an artifact, so the solve stopped rather than
     /// lose its diagnostics.
     Sink(anyhow::Error),
+    /// The library's program analysis could not read the challenge it was given: a field, term,
+    /// or probe the analysis needs was absent. The page itself was the expected shape, so a
+    /// retry may succeed, and a challenge build change is a question only the caller can answer.
+    /// [`Error::classify`] sets this when the failure carries [`AnalysisFailed`].
+    Analysis(anyhow::Error),
     /// The solver cannot handle this page or challenge, for example because it uses a new
     /// challenge build. Retrying will not help.
     Unsupported(anyhow::Error),
@@ -58,13 +63,16 @@ impl Error {
             Self::Config(error)
             | Self::Network(error)
             | Self::Sink(error)
+            | Self::Analysis(error)
             | Self::Unsupported(error) => stage_on(error),
             Self::Blocked { .. } | Self::Challenged { .. } | Self::NotChallenged => None,
         }
     }
 
     /// Classifies a failure using a wrapped `Error`, if present, a sink failure, or the first
-    /// recognized marker or transport error in the chain. Other failures are [`Unsupported`].
+    /// recognized marker or transport error in the chain. A failure marked [`AnalysisFailed`]
+    /// is this library's own analysis giving up, which [`Analysis`](Self::Analysis) keeps apart
+    /// from a challenge it does not recognize. Other failures are [`Unsupported`].
     ///
     /// I/O errors count as network failures: once the sink's own failures are set apart, they
     /// come from reading response bodies, such as a truncated compressed body.
@@ -78,7 +86,11 @@ impl Error {
         if error.downcast_ref::<SinkFailed>().is_some() {
             return Self::Sink(error);
         }
+        // The analysis mark is remembered rather than reported, so a transport failure inside the
+        // analysis stays a transport failure: the caller retries both, but for different reasons.
+        let mut analysis = false;
         let found = scan(&error, |cause| {
+            analysis |= cause.is::<AnalysisFailed>();
             cause
                 .downcast_ref::<Refused>()
                 .map(|refused| Found::Refused(refused.stage))
@@ -90,6 +102,7 @@ impl Error {
         match found {
             Some(Found::Refused(stage)) => Self::Rejected { stage, error },
             Some(Found::Transport) => Self::Network(error),
+            None if analysis => Self::Analysis(error),
             None => Self::Unsupported(error),
         }
     }
@@ -102,6 +115,7 @@ impl fmt::Display for Error {
             | Self::Network(error)
             | Self::Rejected { error, .. }
             | Self::Sink(error)
+            | Self::Analysis(error)
             | Self::Unsupported(error) => fmt::Display::fmt(error, formatter),
             Self::Blocked { status } => write!(formatter, "the page answered HTTP {status}"),
             Self::Challenged { status } => write!(
@@ -123,6 +137,7 @@ impl StdError for Error {
             | Self::Network(error)
             | Self::Rejected { error, .. }
             | Self::Sink(error)
+            | Self::Analysis(error)
             | Self::Unsupported(error) => error.source(),
             Self::Blocked { .. } | Self::Challenged { .. } | Self::NotChallenged => None,
         }
@@ -188,14 +203,53 @@ impl StdError for AtStage {
     }
 }
 
+/// Marks a failure that happened inside the library's program analysis of a challenge response:
+/// the response was the expected shape, but a record field, term, or probe the analysis needs was
+/// not where it looks. The analyst knows no more than that; whether Cloudflare changed its build
+/// is for whoever holds a reference build to judge, which is why the marker leaves
+/// [`Error::Unsupported`] free for "this does not look like the challenge I know".
+///
+/// Only analysis entry points mark their failures, so a marker on the chain is an explicit claim
+/// by the code that failed, not a guess from a message.
+#[derive(Debug)]
+pub(crate) struct AnalysisFailed {
+    inner: anyhow::Error,
+}
+
+/// Marks an error as [`AnalysisFailed`], keeping its chain.
+pub(crate) trait AnalysisFailedExt {
+    fn analysis_failed(self) -> anyhow::Error;
+}
+
+impl AnalysisFailedExt for anyhow::Error {
+    fn analysis_failed(self) -> anyhow::Error {
+        anyhow::Error::new(AnalysisFailed { inner: self })
+    }
+}
+
+impl fmt::Display for AnalysisFailed {
+    /// The cause's whole chain: the marker adds a link, not a message.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:#}", self.inner)
+    }
+}
+
+impl StdError for AnalysisFailed {
+    /// `Display` already lists the cause's chain; [`scan`] reaches the cause through the marker.
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        None
+    }
+}
+
 /// What `classify` found on a chain.
 enum Found {
     Refused(Stage),
     Transport,
 }
 
-/// Walks an error's chain from the outside in, passing through stage markers to the error
-/// each one wraps, which `StdError::source` does not reach. Stops when `visit` accepts a cause.
+/// Walks an error's chain from the outside in, passing through stage markers and analysis marks
+/// to the error each one wraps, which `StdError::source` does not reach. Stops when `visit`
+/// accepts a cause; every other cause, marks included, is shown to `visit` first.
 fn scan<T>(
     error: &anyhow::Error,
     mut visit: impl FnMut(&(dyn StdError + 'static)) -> Option<T>,
@@ -209,13 +263,19 @@ fn scan<T>(
         if let Some(found) = visit(cause) {
             return Some(found);
         }
+        // A mark is visited — so the caller can record it — and then passed through, so a cause
+        // beneath it is classified as it would be without the analysis in the way.
+        if let Some(analysis) = cause.downcast_ref::<AnalysisFailed>() {
+            next = Some(analysis.inner.as_ref());
+            continue;
+        }
         next = cause.source();
     }
     None
 }
 
 /// The outermost stage marker on the chain, which is the latest one: the clearance marker is
-/// added above everything after it.
+/// added above everything after it. Analysis marks are transparent, as they are for [`scan`].
 fn stage_on(error: &anyhow::Error) -> Option<Stage> {
     let mut stage = None;
     let mut current: Option<&(dyn StdError + 'static)> = Some(error.as_ref());
@@ -223,6 +283,10 @@ fn stage_on(error: &anyhow::Error) -> Option<Stage> {
         if let Some(at) = cause.downcast_ref::<AtStage>() {
             stage = Some(at.stage);
             current = Some(at.inner.as_ref());
+            continue;
+        }
+        if let Some(analysis) = cause.downcast_ref::<AnalysisFailed>() {
+            current = Some(analysis.inner.as_ref());
             continue;
         }
         current = cause.source();
@@ -251,6 +315,42 @@ mod tests {
         assert_eq!(blocked.to_string(), "the page answered HTTP 403 Forbidden");
         let unknown = Error::classify(anyhow::anyhow!("no orchestrator path"));
         assert!(matches!(unknown, Error::Unsupported(_)));
+    }
+
+    /// A mark from the analysis keeps the failure apart from an unknown challenge, and adds no
+    /// text: the chain reads as it did before classification.
+    #[test]
+    fn marks_program_analysis_failures_apart() {
+        let analysis = anyhow::anyhow!("record token field not found")
+            .analysis_failed()
+            .context("analyzing the first response's program");
+        assert_eq!(
+            format!("{analysis:#}"),
+            "analyzing the first response's program: record token field not found"
+        );
+        let classified = Error::classify(analysis);
+        assert!(matches!(classified, Error::Analysis(_)));
+        // The classified error keeps the whole chain, as `Unsupported` does.
+        assert_eq!(
+            format!("{classified:#}"),
+            "analyzing the first response's program: record token field not found"
+        );
+        // A transport failure inside the analysis is still a transport failure.
+        let reset = anyhow::Error::new(io::Error::from(io::ErrorKind::ConnectionReset))
+            .context("reading the program")
+            .analysis_failed();
+        assert!(matches!(Error::classify(reset), Error::Network(_)));
+        // The mark is transparent to a stage marker on either side of it.
+        let sent = anyhow::anyhow!("record token field not found")
+            .analysis_failed()
+            .at(Stage::Interaction);
+        let sent = Error::classify(sent);
+        assert!(matches!(sent, Error::Analysis(_)));
+        assert_eq!(sent.stage(), Some(Stage::Interaction));
+        let inside = anyhow::anyhow!("record token field not found")
+            .at(Stage::Interaction)
+            .analysis_failed();
+        assert_eq!(Error::classify(inside).stage(), Some(Stage::Interaction));
     }
 
     #[test]

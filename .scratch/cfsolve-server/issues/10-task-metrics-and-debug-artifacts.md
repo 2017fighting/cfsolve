@@ -1,7 +1,7 @@
 # 落地 07b：/metrics 端点与按请求 debug 产物
 
 Type: task
-Status: open
+Status: claimed
 Blocked by: 09
 
 ## Question

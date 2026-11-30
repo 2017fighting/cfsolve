@@ -374,6 +374,8 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
+    use crate::Error;
+
     /// A server over the tracked profiles with the given token, bound to nothing.
     pub(super) fn server(token: Option<&str>) -> Arc<Server> {
         let mut config = Config {
@@ -757,6 +759,43 @@ mod tests {
         assert_eq!(json["profiles_loaded"], 3);
         assert_eq!(json["queue_depth"], 0);
         assert_eq!(json["inflight"], 0);
+    }
+
+    /// A program-analysis failure names a challenge change only when the build this solve read is
+    /// not the one the last successful solve read; otherwise it is the service's own failure.
+    #[test]
+    fn analysis_failures_are_classified_by_the_build() {
+        let server = server(None);
+        let analysis = || Error::Analysis(anyhow::anyhow!("record token field not found"));
+        // No solve has succeeded yet: nothing says the challenge changed.
+        assert!(matches!(
+            handlers::classify_failure(analysis(), &server, Some("aaaaaaaaaaaa")),
+            Error::Analysis(_)
+        ));
+        server.build.record_success("aaaaaaaaaaaa");
+        assert!(matches!(
+            handlers::classify_failure(analysis(), &server, Some("aaaaaaaaaaaa")),
+            Error::Analysis(_)
+        ));
+        // A build this solve read that the last success did not is the challenge changing.
+        assert!(matches!(
+            handlers::classify_failure(analysis(), &server, Some("bbbbbbbbbbbb")),
+            Error::Unsupported(_)
+        ));
+        // A solve that failed before the loader has no build to compare.
+        assert!(matches!(
+            handlers::classify_failure(analysis(), &server, None),
+            Error::Analysis(_)
+        ));
+        // A failure that is not the analysis is left alone.
+        assert!(matches!(
+            handlers::classify_failure(
+                Error::Unsupported(anyhow::anyhow!("x")),
+                &server,
+                Some("bbbbbbbbbbbb")
+            ),
+            Error::Unsupported(_)
+        ));
     }
 
     /// The moving average starts at the initial estimate and converges on the samples.

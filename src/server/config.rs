@@ -67,7 +67,7 @@ pub fn from_env() -> Result<Config, Invalid> {
         queue_limit: number("QUEUE_LIMIT", 32, 0, 100_000)? as usize,
         queue_wait: Duration::from_millis(number("QUEUE_TIMEOUT_MS", 30_000, 0, 3_600_000)?),
         solve_timeout: Duration::from_millis(number("SOLVE_TIMEOUT_MS", 60_000, 35_000, 180_000)?),
-        log_level: string("LOG_LEVEL", "info"),
+        log_level: log_level("LOG_LEVEL", "info")?,
         token: match token {
             Token::Unset => {
                 tracing::warn!("CFSOLVE_SERVER_TOKEN unset; the API is open");
@@ -125,6 +125,50 @@ pub(crate) fn proxy_env_present() -> Vec<&'static str> {
 
 fn string(name: &'static str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
+}
+
+/// The levels a filter directive may name.
+const LEVELS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
+
+/// Reads a `RUST_LOG`-style filter whose every directive names a level.
+///
+/// The check exists because `EnvFilter` reads a bare identifier as a **target name**:
+/// `LOG_LEVEL=bogus` is legal and means `bogus=trace`, so the service starts, answers `/health`,
+/// solves as usual, and writes no log line at all. A service that looks healthy and is silent is
+/// the accident the module's comments say to avoid, so a bare identifier is refused here.
+///
+/// A directive is either a level alone (`info`, case-insensitively) or a target and a level
+/// (`cfsolve=debug`, `cfsolve[span_name]=trace`). Whitespace is not trimmed: `"info "` is the
+/// same silent target filter as `bogus`, so it is refused too.
+fn log_level(name: &'static str, default: &str) -> Result<String, Invalid> {
+    let Some(raw) = std::env::var_os(name) else {
+        return Ok(default.to_owned());
+    };
+    let value = raw.to_string_lossy().into_owned();
+    let invalid = |reason: String| Invalid {
+        variable: name,
+        reason,
+    };
+    let level = |text: &str| LEVELS.iter().any(|known| text.eq_ignore_ascii_case(known));
+    for directive in value.split(',') {
+        // A directive holds no spaces of its own, and `EnvFilter` silently trims them: `"info "`
+        // would be read as the target `info`.
+        let names_a_level = !directive.contains(char::is_whitespace)
+            && match directive.rsplit_once('=') {
+                // The right of the last `=` is the level; the left names a target, which may
+                // carry a span selector and so contain `=` of its own.
+                Some((target, level_name)) => !target.is_empty() && level(level_name),
+                None => level(directive),
+            };
+        if !names_a_level {
+            return Err(invalid(format!(
+                "{directive:?} is not a filter directive that names a level; write a level \
+                 ({}) alone or after a target, as in `info` or `info,cfsolve=debug`",
+                LEVELS.join(", ")
+            )));
+        }
+    }
+    Ok(value)
 }
 
 fn number(name: &'static str, default: u64, min: u64, max: u64) -> Result<u64, Invalid> {
@@ -243,6 +287,36 @@ mod tests {
             let error = with_vars(&[(name, value)], from_env).expect_err("refuses");
             assert_eq!(error.variable, name, "{name}={value:?}");
             assert_eq!(error.reason, reason, "{name}={value:?}");
+        }
+    }
+
+    /// A `LOG_LEVEL` must name a level in every directive. `EnvFilter` would accept a bare
+    /// identifier as a target name and leave the service silent, which is what this refuses.
+    #[test]
+    fn log_level_must_name_a_level() {
+        for bad in [
+            "bogus",
+            "info ",
+            "info&&debug",
+            "info,cfsolve=loud",
+            "info,",
+            "",
+            "=debug",
+            "info,\tcfsolve=debug",
+        ] {
+            let error = with_vars(&[("LOG_LEVEL", Some(bad))], from_env).expect_err("refuses");
+            assert_eq!(error.variable, "LOG_LEVEL", "{bad:?}");
+            assert!(!error.reason.is_empty(), "{bad:?}");
+        }
+        for good in [
+            "info",
+            "info,cfsolve=debug",
+            "warn",
+            "INFO",
+            "cfsolve[span_name]=trace",
+        ] {
+            let config = with_vars(&[("LOG_LEVEL", Some(good))], from_env).expect("accepts");
+            assert_eq!(config.log_level, good);
         }
     }
 

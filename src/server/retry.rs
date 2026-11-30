@@ -5,17 +5,24 @@ use std::time::Duration;
 
 use crate::Error;
 
-/// One more attempt helps only for a transport failure or a refusal, never once the clearance
-/// form may have been submitted, and only with time left for a whole solve.
+/// One more attempt helps for a transport failure, a refusal, or this library's program analysis
+/// giving up on a response; never once the clearance form may have been submitted, and only with
+/// time left for a whole solve.
 #[must_use]
 pub(crate) fn should_retry(error: &Error, remaining: Duration) -> bool {
-    matches!(error, Error::Network(_) | Error::Rejected { .. })
-        && error.stage() != Some(crate::Stage::Clearance)
+    matches!(
+        error,
+        Error::Network(_) | Error::Rejected { .. } | Error::Analysis(_)
+    ) && error.stage() != Some(crate::Stage::Clearance)
         && remaining >= MIN_BUDGET
 }
 
-/// The budget a retry needs. A solve takes 8–12 s; below this the retry would be cut short.
-pub(crate) const MIN_BUDGET: Duration = Duration::from_millis(15_000);
+/// The budget a retry needs. A whole solve measured 9–14 s per attempt in the 06a runs
+/// (`research/06a-harness.md`), and the first attempt always spends part of the request's budget
+/// before failing, so a retry that starts with less than this would be cut off by the request's
+/// own deadline: the caller would get `solve_timeout` instead of the first attempt's more
+/// informative failure. 8 s covers most solves and still leaves the deadline room to answer.
+pub(crate) const MIN_BUDGET: Duration = Duration::from_millis(8_000);
 
 /// A pause in `250..750` ms, from the lower bits of `jitter`, which the caller draws at random,
 /// so retries from one caller do not align.
@@ -30,7 +37,7 @@ mod tests {
     use crate::Stage;
 
     #[test]
-    fn only_transport_failures_and_refusals_before_clearance_retry() {
+    fn only_transport_failures_refusals_and_analysis_retry() {
         let network = Error::Network(anyhow::anyhow!("reset"));
         assert!(should_retry(&network, MIN_BUDGET));
         assert!(!should_retry(
@@ -42,6 +49,12 @@ mod tests {
             error: anyhow::anyhow!("refused"),
         };
         assert!(should_retry(&refused, Duration::from_secs(30)));
+        let analysis = Error::Analysis(anyhow::anyhow!("record token field not found"));
+        assert!(should_retry(&analysis, MIN_BUDGET));
+        assert!(!should_retry(
+            &analysis,
+            MIN_BUDGET - Duration::from_millis(1)
+        ));
         for error in [
             Error::Config(anyhow::anyhow!("x")),
             Error::Unsupported(anyhow::anyhow!("x")),
@@ -55,6 +68,12 @@ mod tests {
             error: anyhow::anyhow!("refused"),
         };
         assert!(!should_retry(&sent, Duration::from_secs(60)));
+    }
+
+    /// The threshold is the measured solve time, not a round number: 06a timed 9–14 s per attempt.
+    #[test]
+    fn the_retry_threshold_is_eight_seconds() {
+        assert_eq!(MIN_BUDGET, Duration::from_millis(8_000));
     }
 
     #[test]

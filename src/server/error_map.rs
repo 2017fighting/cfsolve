@@ -98,10 +98,15 @@ impl ApiError {
 }
 
 /// Whether the code is retryable on the endpoints whose input is not consumed.
+///
+/// `internal_error` is here for one reason: a program-analysis failure whose build says the
+/// challenge did not change is the library giving up on a response a retry may read, not the
+/// caller's input being wrong (`src/server/retry.rs` retries it once before answering).
 fn status_is_retryable(code: ErrorCode) -> bool {
     matches!(
         code,
-        ErrorCode::QueueFull
+        ErrorCode::InternalError
+            | ErrorCode::QueueFull
             | ErrorCode::QueueTimeout
             | ErrorCode::ShuttingDown
             | ErrorCode::UpstreamUnreachable
@@ -268,6 +273,10 @@ fn solve_error(error: &Error) -> ApiError {
             api
         }
         Error::Sink(_) => internal_storage(),
+        Error::Analysis(_) => internal(
+            "the library's program analysis could not read the challenge's response; the api.js \
+             build did not change, so this retry may read it",
+        ),
         Error::Unsupported(error) => {
             // The chain is the library's own account, with credentials redacted by the caller
             // of the log, and is the signal that the profile or the library needs updating.
@@ -319,8 +328,9 @@ mod tests {
         }
     }
 
-    /// Every code has a status, and the retry flag follows the contract's table: only the
-    /// queue refusals and the two solve failures before clearance are retryable.
+    /// Every code has a status, and the retry flag follows the contract's table: the queue
+    /// refusals, the two solve failures before clearance, and `internal_error` — which carries a
+    /// program-analysis failure a retry may read — are retryable.
     #[test]
     fn the_retryable_matrix_follows_the_table() {
         let cases = [
@@ -336,7 +346,7 @@ mod tests {
             (ErrorCode::NotAChallengePage, 422, false),
             (ErrorCode::ChallengePageNotCleared, 422, false),
             (ErrorCode::QueueFull, 429, true),
-            (ErrorCode::InternalError, 500, false),
+            (ErrorCode::InternalError, 500, true),
             (ErrorCode::InternalStorageError, 500, false),
             (ErrorCode::UnsupportedChallenge, 501, false),
             (ErrorCode::UpstreamUnreachable, 502, true),
@@ -504,6 +514,11 @@ mod tests {
                 500,
             ),
             (
+                Error::Analysis(anyhow::anyhow!("record token field not found")),
+                ErrorCode::InternalError,
+                500,
+            ),
+            (
                 Error::Unsupported(anyhow::anyhow!("x")),
                 ErrorCode::UnsupportedChallenge,
                 501,
@@ -527,6 +542,28 @@ mod tests {
         assert_eq!(blocked.details.field, None);
     }
 
+    /// A program-analysis failure is the service's own account of a response, not a challenge the
+    /// library does not know: 500, retryable, and retried once by the solve loop.
+    #[test]
+    fn analysis_failures_are_the_services_own() {
+        let analysis = || Error::Analysis(anyhow::anyhow!("record token field not found"));
+        let api = map_solve(&analysis(), Endpoint::Turnstile, 1, "direct");
+        assert_eq!(api.status, 500);
+        assert_eq!(api.code, ErrorCode::InternalError);
+        assert!(api.retryable);
+        assert_eq!(api.retry_with, RetryWith::SameRequest);
+        assert!(should_retry(&analysis(), Duration::from_secs(60)));
+        // The consumed input is refetched, not resent.
+        let api = map_solve(&analysis(), Endpoint::FromResponse, 1, "direct");
+        assert_eq!(api.retry_with, RetryWith::RefetchInput);
+        assert!(!api.retryable);
+        // After the clearance stage it is an unknown submission, like every other failure there.
+        let sent = Error::Analysis(anyhow::anyhow!("x").at(Stage::Clearance));
+        let api = map_solve(&sent, Endpoint::Turnstile, 1, "direct");
+        assert_eq!(api.code, ErrorCode::ClearanceSubmitUnknown);
+        assert!(!api.retryable);
+    }
+
     /// The router's catch-all is a 500 `internal_error`, the fallback the contract names for
     /// anything unrecognized. `solve_error` itself matches every variant of `Error` without a
     /// wildcard arm, so a variant added later fails to compile there instead of slipping
@@ -536,8 +573,8 @@ mod tests {
         let api = internal("a variant added later");
         assert_eq!(api.status, 500);
         assert_eq!(api.code, ErrorCode::InternalError);
-        assert!(!api.retryable);
-        assert_eq!(api.retry_with, RetryWith::None);
-        assert_eq!(api.details.retry_with, RetryWith::None);
+        assert!(api.retryable);
+        assert_eq!(api.retry_with, RetryWith::SameRequest);
+        assert_eq!(api.details.retry_with, RetryWith::SameRequest);
     }
 }

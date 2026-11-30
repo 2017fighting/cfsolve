@@ -71,9 +71,9 @@
 | `not_a_challenge_page` | 422 | `false` | 输入不是 CF 的 challenge page：`Blocked{status}`（非 2xx 且不像挑战页）与 `NotChallenged`（2xx 且不像挑战页）**合并**成这一个 code。`details.upstream_status` 是源站状态码（2xx 即 `NotChallenged`）。CF 改版导致页面里再也找不到那一条 orchestrator 路径时也落这里（`src/challenge/orchestrator.rs:52-76` 的 `Ok(None)` 分支） | 别重发。① 你抓的可能是应用自己的 403/429（`details.upstream_status` 会露馅）；② 若确实是 CF 页面，就是本仓库跟不上这次改版 —— 报给运维，别重试 | `clearance`、`from-response` |
 | `challenge_page_not_cleared` | 422 | `false` | `/turnstile` 撞到了 challenge page（`Error::Challenged{status}`，`src/session/widget.rs:164`，只可能由 `Expect::Widget` 产生）。`details.upstream_status` 是那次 403/429 | **换成 `POST /clearance`**（GET 触发）或 `POST /clearance/from-response`（POST 触发），并把 `details.upstream_status` 那一次的 `Set-Cookie` 一并带上。重发 `/turnstile` 不会变好 —— 这就是 `retryable: false` 的含义 | 只有 `/turnstile` |
 | `queue_full` | 429 | `true` | 有界队列已满（默认 32 个在等），请求被立即拒绝，**没有开始 solve** | 按 `Retry-After` 退避，或换 proxy / 换副本。`details.queue_depth` 给当前队列深度 | 全部 |
-| `internal_error` | 500 | `false` | 服务自身故障或未识别的错误变体（§10 的 default 分支） | 别重发同一输入。带着 `request_id` 报给运维 | 全部 |
+| `internal_error` | 500 | `true` | 服务自身故障、未识别的错误变体（§10 的 default 分支），或**库的程序分析失败但 `cf_build` 没变**（`Error::Analysis`：程序到了、也解析了，但它要的字段不在里面，见 §9） | 原样重发 1 次 —— 服务内部已经重试过 1 次。仍失败就带着 `request_id` 报运维 | 全部 |
 | `internal_storage_error` | 500 | `false` | 调试产物落盘失败（`Error::Sink`）。只在按需开启产物时可能出现（07b） | 同上；这是服务端故障，不是你的输入问题 | 全部 |
-| `unsupported_challenge` | 501 | `false` | **本仓库不认识这个挑战**：脚本解析失败、`Form::recover/resolve` 失败（新构建、表单不再是 urlencoded）、页面没有 widget 容器/loader。`src/error.rs:71` 的兜底（`Error::Unsupported`） | 别重发，别换 proxy。**这是「该升级 profile / 该升级库」的信号**，报给运维。`message` 是**库的原始错误链**（只脱敏凭据），供 07b 做「新出现的 reason」告警 | 全部 |
+| `unsupported_challenge` | 501 | `false` | **CF 换了构建，这个挑战本仓库不认识**：脚本解析失败、`Form::recover/resolve` 失败（新构建、表单不再是 urlencoded）、页面没有 widget 容器/loader。`src/error.rs` 的兜底（`Error::Unsupported`），以及程序分析失败**但本次 solve 观测到的 build 与最近一次成功 solve 的 build 不同**时的归类（见 §17）。build 没变的那种归 `internal_error` | 别重发，别换 proxy。**这是「该升级 profile / 该升级库」的信号**，报给运维。`message` 是**库的原始错误链**（只脱敏凭据），供 07b 做「新出现的 reason」告警 | 全部 |
 | `upstream_unreachable` | 502 | `true` | 传输层失败：连接、超时、截断的响应体（`Error::Network`，`src/error.rs:67`）。实测约 1/3 的 `challenges.cloudflare.com` 连接会以 `unexpected EOF` 失败（`docs/usability-test-2026-11-30.md:130-140`） | 原样重发（服务内部已经重试过 1 次，见 §7）。连续多次就要怀疑 proxy 本身 | 全部 |
 | `cloudflare_rejected` | 502 | `true` | CF 拒绝了提交的回答（`Error::Rejected{stage}`）。`details.stage` ∈ `initial`/`probes`/`interaction`/`orchestrator`/`clearance`；`stage=clearance` 时答案已被拒，重试价值最低 | 原样重发 1 次；`stage=clearance` 时更应该换 profile 或换 proxy | 全部 |
 | `clearance_submit_unknown` | 502 | `false` | **已经把 clearance form 提交出去，但不知道源站有没有收到/接受**：`Stage::Clearance` 之后任一失败（form POST 的传输错误、form 解析不出、`cf_clearance` 没下发）。`details.stage = "clearance"` | **绝不原样重发**。这一发对源站可能已有副作用（是签到/下单类 POST 时尤其如此）。要么当作失败处理，要么先自己用现有 cookie 探一下源站现状再决定 | `clearance`、`from-response` |
@@ -112,9 +112,9 @@ clearance form 到源站（`src/session/challenge_page.rs:315`），重发一次
 | --- | --- | --- | --- |
 | 请求**未被消费**就失败（`queue_full`、`queue_timeout`、`unauthorized`、`invalid_*`、`proxy_required`、`unknown_profile`、`missing_set_cookies`、`payload_too_large`、`not_found`、`method_not_allowed`、`shutting_down`） | `true`/`false` 按码表 | `same_request`（当 `retryable`）/ `none` | 原样重发或改请求 |
 | `/turnstile` 或 `/clearance`，solve 已开始后失败（`upstream_unreachable`、`cloudflare_rejected`、`solve_timeout`） | `true` | `same_request` | 原样重发；这两个端点没有上游副作用 |
-| `/clearance/from-response`，solve 已开始后失败（`upstream_unreachable`、`cloudflare_rejected`、`solve_timeout`、`not_a_challenge_page`） | **`false`** | **`refetch_input`** | **不要**重发这一份 429 页。重新发起你原始那次 POST、拿到新的挑战页，再调一次。`not_a_challenge_page` 也走这条路：你大概抓到的是应用自己的 429/403，等它真的开始挑战再抓 |
+| `/clearance/from-response`，solve 已开始后失败（`upstream_unreachable`、`cloudflare_rejected`、`solve_timeout`、`not_a_challenge_page`、程序分析失败的 `internal_error`） | **`false`** | **`refetch_input`** | **不要**重发这一份 429 页。重新发起你原始那次 POST、拿到新的挑战页，再调一次。`not_a_challenge_page` 也走这条路：你大概抓到的是应用自己的 429/403，等它真的开始挑战再抓 |
 | `/clearance/from-response`，`clearance_submit_unknown` | `false` | `none` | 见该 code：先探源站现状，别重发 |
-| `internal_error`、`internal_storage_error`、`unsupported_challenge` | `false` | `none` | 报运维。`unsupported_challenge` 在 `from-response` 上也是 `none` 不是 `refetch_input`：换一份新页面还是同一个 CF 构建，结果一样 |
+| `internal_storage_error`、`unsupported_challenge` | `false` | `none` | 报运维。`unsupported_challenge` 在 `from-response` 上也是 `none` 不是 `refetch_input`：换一份新页面还是同一个 CF 构建，结果一样 |
 
 **给 08 的硬性要求**：`retryable` 是 `(code, endpoint)` 的函数，不是 `code` 的函数；
 `retry_with` 必须与 `retryable` 一起算出来，别让调用方去查表猜。校验脚本（04a 第 10 点）
@@ -302,8 +302,12 @@ CF 的挑战流程里，重跑无害；它之后紧接着就是替调用方 `POS
 - 字段拼写一律 snake_case（由 04a 定；`cf_clearance`、`max_timeout`、`set_cookies`、
   `cfsolve_version`、`cf_build` 同理）。HTTP 头名保持惯例大小写（`X-Request-Id`、`Retry-After`）。
 - 排「profile 过期」时三个字段一起看：`cf_build` 变了而 `unsupported_challenge` 开始出现 →
-  CF 换了构建；`cf_build` 没变但 `unsupported_challenge` 出现 → 先怀疑页面形态（不同站点、
-  不同 embed 方式），别急着怪 profile。
+  CF 换了构建；`cf_build` 没变而程序分析失败（`internal_error`）出现 → 先怀疑页面形态（不同站点、
+  不同 embed 方式）或这一发响应的长尾形态，别急着怪 profile。
+- **服务自己已经做这一步比较**：每次成功的 solve 记下它观测到的 build（进程内一个值，不跨请求影响
+  结果，`docs/adr/0002` 仍成立），程序分析失败时拿本次 solve 观测到的 build 与它比 —— 不同则
+  `unsupported_challenge`，相同或没有参照（刚启动、本次没走到 loader）则 `internal_error`。所以
+  `unsupported_challenge` 已经不必靠人看 `cf_build` 才敢判「构建变了」。
 
 ---
 
@@ -354,7 +358,8 @@ CF 的挑战流程里，重跑无害；它之后紧接着就是替调用方 `POS
 
 7. `Semaphore(MAX_CONCURRENCY)` + 有界队列 + **proxy 键锁先于槽位**（§6）。
 8. `QUEUE_WAIT_MS` 与 `max_timeout` 两套计时（§6），各自的 code 不许混。
-9. 内部重试的条件里包含「剩余预算 ≥ 15 s」，且重试期间持有 proxy 锁（§7）。
+9. 内部重试的条件里包含「剩余预算 ≥ 8 s」（06a 实测每轮 solve 9–14 s，`research/06a-harness.md`），
+   且重试期间持有 proxy 锁（§7）。
 10. `X-Queue-Position` / `X-Queue-Wait-Ms` 在成功与失败响应上都出现；`queue_full` 带
     `Retry-After`。
 

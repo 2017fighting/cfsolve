@@ -135,6 +135,13 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
   `upstream_build_info{build}`、`solve_batch_failures_total`）；告警双路 = `unsupported_reason` 指纹
   （只对新 reason 告警）+ 06a 的 canary；产物默认关，新增请求字段 `debug: true` + `DEBUG_ARTIFACTS_DIR`
   + 环形保留 `DEBUG_ARTIFACTS_KEEP=20`，不打包进响应。落地见 10。
+- [修正 05/06a 暴露的三处](issues/09-task-fix-smoke-findings.md): `LOG_LEVEL` 按 `RUST_LOG` 语法做
+  语义校验——裸标识符拒启（`bogus` 被 `EnvFilter` 当 target 名，服务「健康但静音」）；把
+  `unsupported_challenge` 拆成「CF 换了构建」（501 `unsupported_challenge`）与「程序分析失败但 build
+  没变」（500 `internal_error`，`retryable: true`，服务内部再试 1 次）——库里加 `Error::Analysis` +
+  错误链上的 `AnalysisFailed` 标记（不靠 message 前缀），服务里拿本次观测到的 build 与「最近一次
+  成功 solve 的 build」比，无参照按 `internal_error`；重试门槛 15 s → 8 s（06a 实测每轮 9–14 s）。
+
 ## Not yet specified
 
 - 多副本下「同 proxy 串行」失效——契约只承诺**同一副本内**串行；届时是按 proxy 做一致性路由，

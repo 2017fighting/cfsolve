@@ -225,7 +225,7 @@ row not yet read by code — ticket 07b decides it.
 | `QUEUE_LIMIT` | `32` | requests | Bounded wait queue; beyond it → `429 queue_full` + `Retry-After` | 02 §6, 04b item 4 |
 | `SOLVE_TIMEOUT_MS` | `60000` | ms | Default per-solve timeout (request `max_timeout` overrides); clamped 35 000–180 000 | 02 §6, 04a item 8 |
 | `QUEUE_TIMEOUT_MS` | `30000` | ms | Max time a request may wait in the queue → `503 queue_timeout` | 02 §6, 04b item 4 |
-| `LOG_LEVEL` | `info` | — | `RUST_LOG`-style filter for the JSON logs | 07a |
+| `LOG_LEVEL` | `info` | — | `RUST_LOG`-style filter for the JSON logs. Every directive must name a level (`info`, `info,cfsolve=debug`); a bare identifier refuses to start, since `EnvFilter` reads it as a target name and the service would run silent | 07a |
 | `CFSOLVE_SERVER_TOKEN` | unset | — | Bearer token. Unset = no auth + startup warning; set = missing/wrong `Authorization` → `401 unauthorized` | 04b item 2b |
 | `DEBUG_ARTIFACTS_DIR` | unset | path | When set, enable artifact capture into this directory (≈ 7.6 MiB / 41 files per solve, challenge path). Mount `/data`. Default unset = `sink = None`, nothing written. | 02 §4, 07b |
 

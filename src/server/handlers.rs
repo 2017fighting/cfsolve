@@ -536,7 +536,15 @@ async fn run(
         attempts += 1;
         let remaining = budget.saturating_sub(started.elapsed());
         match tokio::time::timeout(remaining, attempt(&browser, input, &options)).await {
-            Ok(Ok(solved)) => break Ok(solved),
+            Ok(Ok(solved)) => {
+                // The build this solve read is the reference the next program-analysis failure is
+                // compared against, so a challenge that changed its build is told apart from this
+                // library's own analysis giving up.
+                if let Some(build) = observe.observe.build() {
+                    server.build.record_success(&build);
+                }
+                break Ok(solved);
+            }
             Ok(Err(error)) => {
                 let remaining = budget.saturating_sub(started.elapsed());
                 if attempts < 2 && retry::should_retry(&error, remaining) {
@@ -587,6 +595,10 @@ async fn run(
             .into_response()
         }
         Err(Outcome::Failed(error)) => {
+            // An analysis failure is only the challenge changing when the build this solve read is
+            // not the one the last successful solve read; otherwise it is the service's own to
+            // retry.
+            let error = classify_failure(error, server, observe.observe.build().as_deref());
             let mut api = map_solve(&error, endpoint, attempts, proxy.key());
             api.details.request_id = request_id.clone();
             api.details.queue_depth = Some(server.gate.queue_depth());
@@ -617,6 +629,15 @@ async fn run(
 enum Outcome {
     Failed(Error),
     TimedOut,
+}
+
+/// Turns a program-analysis failure into `unsupported_challenge` when the build says the challenge
+/// changed. Everything else is returned unchanged: the map names the code.
+pub(super) fn classify_failure(error: Error, server: &Server, observed: Option<&str>) -> Error {
+    match error {
+        Error::Analysis(inner) if server.build.changed(observed) => Error::Unsupported(inner),
+        error => error,
+    }
 }
 
 /// The one summary line of a successful solve.
