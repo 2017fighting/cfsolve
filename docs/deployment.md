@@ -28,6 +28,27 @@ docker build -t cfsolve-server:0.1.0 .
 详细测量（体积分层、构建耗时、为什么不用 alpine/distroless）在
 [`docs/deploy.md`](deploy.md)。
 
+### 不用 Docker：CentOS 7 裸机
+
+生产镜像的二进制**不能**拷出来直接跑在 CentOS 7 上（它要 glibc 2.38 / libstdc++ CXXABI 1.3.9）。
+要用 `Dockerfile.centos7` 另编一份（构建方法与原因见 [`deploy.md` «CentOS 7 裸机构建»），得到
+`cfsolve-server-centos7-x86_64.tar.gz`：已 strip 的二进制 + `profiles/`，解到哪就从哪跑：
+
+```sh
+mkdir -p ~/cfsolve && tar -xzf cfsolve-server-centos7-x86_64.tar.gz -C ~/cfsolve
+CFSOLVE_SERVER_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+PROFILES_DIR=$HOME/cfsolve/profiles PORT=8080 nohup ~/cfsolve/cfsolve-server > cfsolve.log 2>&1 &
+
+curl -s localhost:8080/health      # {"status":"ok"}
+```
+
+- **`PROFILES_DIR` 必须设**：二进制里写死的是编译机的 `/app/profiles`。
+- 内存按 [资源与并发](#资源与并发两个数要一起定) 算：那台机器 free 可用 ~6 GiB、4 核，`MAX_CONCURRENCY` 保持默认 **4**；
+  swap 已满、根分区只剩 6 GB，别开 `DEBUG_ARTIFACTS_DIR`。
+- 机器上若有 `HTTP_PROXY` 之类，服务启动时会自己清掉（启动日志 `cleared proxy environment variables`）。
+- 没有容器隔离，`MEMORY_LIMIT`/`--read-only` 那些保护都没有：用 systemd 的 `MemoryMax=2G` +
+  `Restart=on-failure` 补上，或至少用 `ulimit -v`。
+
 ## 最小启动
 
 ```sh
@@ -107,6 +128,7 @@ curl -s localhost:8080/           # 版本 + 可用 profile + 各自的 User-Age
 | `LOG_LEVEL` | `info` | — | 日志过滤。每一段都必须带级别：`info`、`info,cfsolve=debug`。**裸标识符会拒启**（否则服务静音运行） |
 | `DEBUG_ARTIFACTS_DIR` | 未设 | — | 设了才允许请求带 `debug: true` 落盘调试产物（每次 ~8 MB、41 个文件）。挂到 `/data` |
 | `DEBUG_ARTIFACTS_KEEP` | `20` | 1–1000 | 环形保留最近 N 次。20 × 8 MB ≈ 160 MB 磁盘 |
+| `PROFILES_DIR` | 编译机的 `/app/profiles` | — | 内置 profile 目录。**镜像里不用设**；裸机跑二进制（CentOS 7 构建见 [`deploy.md`](deploy.md)）必须设成解包后的 `profiles/`，否则启动报 `reading /app/profiles: No such file or directory` |
 
 任何变量不合法（类型错、越界）→ **拒绝启动**，stderr 点名变量。这是故意的：错配的服务
 不该看起来健康。

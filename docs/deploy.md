@@ -9,7 +9,7 @@
 
 | Item | Value | Source |
 | --- | --- | --- |
-| Dockerfile | `Dockerfile` at the repository root, two stages (`builder` → `runtime`) | measured |
+| Dockerfile | `Dockerfile` at the repository root, two stages (`builder` → `runtime`); `Dockerfile.centos7` is the bare-metal CentOS 7 variant (builder only, see «CentOS 7 裸机构建») | measured |
 | Build context exclusions | `.dockerignore` | measured |
 | Image (runtime stage) | `debian:bookworm-slim` + `ca-certificates` + `libstdc++6` + binary + `profiles/` | measured |
 | Image size | **149.5 MiB** with `cfsolve-server` (156 762 030 B); the earlier `challenge`-CLI build was 147.8 MiB | measured |
@@ -224,10 +224,72 @@ Names and defaults match `src/server/config.rs` (tickets 08, 10).
 | `CFSOLVE_SERVER_TOKEN` | 未设（unset）| — | Bearer token. Unset = no auth + startup warning; set = missing/wrong `Authorization` → `401 unauthorized`. `/health`, `/ready`, `/metrics` are exempt | 04b item 2b |
 | `DEBUG_ARTIFACTS_DIR` | 未设 | 路径 | 设了 = 请求带 `debug: true` 时把这次 solve 的产物（≈ 7.6 MiB / 41 个文件，challenge 路径）写到这里。挂 `/data`。未设 = 不落盘（`sink = None`），且带 `debug: true` 的请求回 `400 invalid_request`（`details.field: "debug"`），不静默忽略 | 02 §4, 07b, 10 |
 | `DEBUG_ARTIFACTS_KEEP` | `20` | 次 | 环形保留最近 N 次调试产物，按**完成时间**排序，超出删最旧的。范围 1–1000，越界拒启。20 × 8 MB ≈ 160 MB 磁盘 | 07b, 10 |
+| `PROFILES_DIR` | 编译时源码树的 `profiles/`（镜像里 = `/app/profiles`） | 路径 | 内置 profile 的目录。镜像不用设；裸机部署（见下「CentOS 7 裸机构建」）必须设，否则二进制去找编译机的 `/app/profiles`。空白 = 未设 | 05 §1, CentOS 7 build |
 
 Not configurable (deliberately): the BoringSSL per-request timeout (30 s, `src/http/client.rs:116`),
-the internal retry count (1, `Network`/`Rejected` only, 04b 2a), the profile directory (`/app/profiles`,
-baked).
+the internal retry count (1, `Network`/`Rejected` only, 04b 2a). The profile directory is baked
+into the image as `/app/profiles`; `PROFILES_DIR` exists for binaries that run outside it.
+
+## CentOS 7 裸机构建（`Dockerfile.centos7`）
+
+生产镜像的二进制链到 Debian 12 的 glibc 2.36，要求 `GLIBC_2.38` 与 `CXXABI_1.3.9`，在 CentOS 7
+（glibc 2.17、libstdc++ 4.8.5）上直接拒跑。`Dockerfile.centos7` 在同一个 Rust 工具链下换掉
+**链接**所见的 libc，产出一个 glibc 2.16 / CXXABI_1.3 封顶的二进制；2026-11-30 在 `centos:7`
+容器里实测启动、加载三份 profile、`/health` 200。
+
+```sh
+# 1. 构建器镜像（~3 分钟；下 CentOS 7 vault RPM + AlmaLinux 8 的 gcc-toolset-12）
+docker build -f Dockerfile.centos7 -t cfsolve-builder:centos7 .
+
+# 2. 编译 + 自检（冷 ~5 分钟；命名卷缓存 target/ 后只重编 cfsolve，~3 分钟）
+docker volume create cfsolve-target-centos7
+docker run --rm -v "$PWD:/app" -v cfsolve-target-centos7:/app/target \
+  cfsolve-builder:centos7 build.sh
+# 末尾必须打印：OK: runs on glibc >= 2.16 (ceiling GLIBC_2.17) with libstdc++ 4.8.5 (CXXABI_1.3)
+
+# 3. 取出：二进制（已 strip，20 MB）+ profiles/，打成一个包
+docker run --rm -v cfsolve-target-centos7:/t cfsolve-builder:centos7 bash -c \
+  'cd /t/centos7 && strip cfsolve-server && tar -czf /t/cfsolve-server-centos7-x86_64.tar.gz .'
+```
+
+目标机上（`~/cfsolve/`，与 `profiles/` 同级）：
+
+```sh
+tar -xzf cfsolve-server-centos7-x86_64.tar.gz -C ~/cfsolve
+PROFILES_DIR=~/cfsolve/profiles PORT=8080 ~/cfsolve/cfsolve-server
+```
+
+**为什么不是 musl / 不是在目标机上编**：BoringSSL 的 cmake 构建和 bindgen 要 CMake ≥ 3.22 + clang，
+CentOS 7 自带的 gcc 4.8.5 编不了它的 C++17 源码；musl 则要整套交叉工具链。这里是保留
+rust:1.98 的 Debian 工具链，只把 C/C++ 编译器和链接器换成 Red Hat 的 gcc-toolset-12（RHEL 8
+出品，ABI 对准 glibc 2.17），并对着一个从 vault RPM 解出来的 CentOS 7 sysroot 编译和链接。
+
+哪些东西把版本号顶上去、这里怎么压下来的（都是 measured，在生产二进制上用 `objdump -T` 读的）：
+
+| 生产二进制要求 | 来源 | 这个构建里 |
+| --- | --- | --- |
+| `GLIBC_2.18`–`2.38`（`statx`、`getrandom`、`gettid`、`pthread_*`、`log2`、`__isoc23_strtoull`） | 链接器给每个导入的 glibc 符号记**宿主 libc 导出的默认版本**。Debian 12 是 2.36 | 对着 2.17 的 `libc.so` 链接，天花板变成 **2.16**；`statx`/`getrandom`/`gettid` 变成弱引用（Rust std 自带旧 syscall 回退） |
+| `CXXABI_1.3.9`（`operator delete(void*, size_t)`） | BoringSSL 的 C++ 代码，btls-sys 链 `stdc++` | gcc 加 `-fno-sized-deallocation`，改调无尺寸的 `operator delete(void*)`（`CXXABI_1.3`，4.8.5 有） |
+| `GLIBCXX_*` | libstdc++ 头文件 | 二进制只导出 `__gxx_personality_v0`、`operator delete` 和两个 `type_info` vtable，全部是 `CXXABI_1.3` / `GLIBCXX_3.4` |
+
+细节（踩过的坑）：
+
+- `rustc` 默认用自带的 `rust-lld`，它把 gcc 树里 `libgcc_s.so` 链接脚本的**绝对路径**
+  `/lib64/libgcc_s.so.1` 原样拿去用，不吃 `--sysroot`，也不认 `-static-libgcc`。改用
+  `-C linker=<toolset gcc> -C link-arg=-fuse-ld=bfd`，并把那几个 `INPUT(...)` 脚本重写成
+  指向 sysroot 的副本。
+- gcc-toolset-12 **不上 PATH**：它的 binutils 会盖掉 Debian 的，而它们要 `libdebuginfod.so.1`。
+  编译器一律绝对路径（`CC_x86_64_unknown_linux_gnu`、`CMAKE_*_COMPILER`、`-C linker=`）。
+- cc1/cc1plus 还要 RHEL 8 的 `libmpfr.so.4`（3.1）和 `libmpc.so.3`，Debian 12 没有：单独解到
+  `/opt/rh-libs`，用 `ld.so.conf.d` 条目挂上，不污染 `/usr/lib`。
+- sysroot 里 glibc 的 `usr/lib64/libc.so` 是链接脚本 `GROUP ( /lib64/libc.so.6 /usr/lib64/libc_nonshared.a )`，
+  `*_nonshared.a` / `libgcc_eh.a` 必须留；只删 4.8.5 的 `libstdc++.a` / `libsupc++.a` 和 C++ 头文件
+  （编译用 gcc 12 自己的 C++17 头文件，链接对 4.8.5 的 `.so.6`）。
+- `vault.centos.org` 和 `repo.almalinux.org` 从这里握手约 1/3 会 EOF：所有下载都
+  `--retry 10 --retry-all-errors`。
+- `verify`（镜像内 `/opt/verify.sh`）是闸门：glibc 天花板 ≤ 2.17、CXXABI ≤ 1.3、146 个强引用
+  全部能在 sysroot 的 `.so` 里找到。弱引用（`OPENSSL_memory_*`、`ZSTD_trace_*`、`_ITM_*`、
+  `getrandom`/`statx`/`gettid`）按契约可缺，不算。
 
 ## Smoke test (ticket 05 §6)
 

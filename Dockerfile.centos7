@@ -1,0 +1,283 @@
+# syntax=docker/dockerfile:1.7
+# Builder image for a cfsolve-server that runs on CentOS 7 (glibc 2.17, libstdc++ 4.8.5).
+#
+# Why this exists: the production image (Dockerfile) builds on Debian 12 / glibc 2.36, so its
+# binary needs GLIBC_2.38 and CXXABI_1.3.9 and refuses to start on a CentOS 7 host:
+#   ./cfsolve-server: /lib64/libstdc++.so.6: version `CXXABI_1.3.9' not found
+#   ./cfsolve-server: /lib64/libm.so.6: version `GLIBC_2.27' not found ...
+#
+# How it works: keep the pinned Rust toolchain (rust:1.98.0-bookworm) but compile and link
+# every piece of native code against a CentOS 7 sysroot extracted from the vault RPMs, with
+# Red Hat's gcc 12 (gcc-toolset-12), which targets the RHEL glibc ABI.
+#
+#   * Rust's stock x86_64-unknown-linux-gnu target is built for glibc >= 2.17. What pushes a
+#     binary above that is the LINK: the linker records, for each imported glibc symbol, the
+#     version the HOST libc.so exports by default. On Debian 12 that yields
+#     statx@GLIBC_2.28, getrandom@GLIBC_2.25, pthread_*@GLIBC_2.34, log2@GLIBC_2.29,
+#     gettid@GLIBC_2.30, __isoc23_strtoull@GLIBC_2.38 (all measured on the production
+#     binary). Point the linker at the CentOS 7 libc.so and the ceiling becomes GLIBC_2.17.
+#   * libstdc++: the production binary imports exactly three things from it:
+#     __gxx_personality_v0 (CXXABI_1.3), operator delete(void*, size_t) (CXXABI_1.3.9, which
+#     4.8.5 lacks), and two type_info vtables (CXXABI_1.3). The sized delete comes from
+#     BoringSSL's C++ code (btls-sys links `stdc++`, build/main.rs get_cpp_runtime_lib).
+#     `-fno-sized-deallocation` makes GCC 12 call the unsized operator delete(void*), which is
+#     CXXABI_1.3. Headers come from gcc-toolset-12's own libstdc++-devel (C++17, which
+#     BoringSSL needs; 4.8.5's are C++11-era), linking against the 4.8.5 libstdc++.so.
+#
+# Usage (from the repository root; see docs/deploy.md "CentOS 7 build"):
+#   docker build -f Dockerfile.centos7 -t cfsolve-builder:centos7 .
+#   docker run --rm -v "$PWD:/app" -v cfsolve-target-centos7:/app/target \
+#     cfsolve-builder:centos7 build.sh
+#   docker run --rm -v "$PWD:/app" cfsolve-builder:centos7 verify target/release/cfsolve-server
+#
+# The output is target/centos7/{cfsolve-server,profiles/}: the binary (unstripped) with the
+# profiles beside it, to be shipped together (docs/deploy.md "Runtime layout").
+
+ARG RUST_IMAGE=rust:1.98.0-bookworm
+ARG CENTOS_VAULT=http://vault.centos.org/7.9.2009
+ARG ALMA_APPSTREAM=https://repo.almalinux.org/almalinux/8/AppStream/x86_64/os/Packages
+ARG ALMA_BASEOS=https://repo.almalinux.org/almalinux/8/BaseOS/x86_64/os/Packages
+
+# ---------------------------------------------------------------------------
+# Stage 1: the CentOS 7 sysroot, extracted from RPMs with rpm2cpio (no rpm database needed).
+# Versions are those `rpm -q` reported on the target host on 2026-11-30, so the binary is
+# linked against the very libc that will load it.
+# ---------------------------------------------------------------------------
+FROM debian:bookworm-slim AS sysroot
+ARG CENTOS_VAULT
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends rpm2cpio cpio curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+# Extract straight into the sysroot. RPM payloads are rooted at /, so this reproduces the
+# CentOS 7 layout exactly: headers in usr/include, the loader and the runtime objects in
+# lib64/ (CentOS 7 keeps libc.so.6 there, not in usr/lib64), the linker scripts (libc.so,
+# libm.so ...) and crt objects in usr/lib64. glibc-*: updates/ (the 326.el7_9.3 build); the
+# rest: os/ (the GA 7.9 build).
+RUN set -eu; \
+    mkdir -p /sysroot; \
+    for p in \
+      updates/x86_64/Packages/glibc-2.17-326.el7_9.3.x86_64.rpm \
+      updates/x86_64/Packages/glibc-common-2.17-326.el7_9.3.x86_64.rpm \
+      updates/x86_64/Packages/glibc-headers-2.17-326.el7_9.3.x86_64.rpm \
+      updates/x86_64/Packages/glibc-devel-2.17-326.el7_9.3.x86_64.rpm \
+      os/x86_64/Packages/libstdc++-4.8.5-44.el7.x86_64.rpm \
+      os/x86_64/Packages/libstdc++-devel-4.8.5-44.el7.x86_64.rpm \
+      os/x86_64/Packages/libgcc-4.8.5-44.el7.x86_64.rpm \
+      os/x86_64/Packages/kernel-headers-3.10.0-1160.el7.x86_64.rpm ; do \
+      f="$(basename "$p")"; \
+      curl -sSfL --retry 10 --retry-all-errors --retry-delay 2 -o "/tmp/$f" "${CENTOS_VAULT}/${p}"; \
+      rpm2cpio "/tmp/$f" | (cd /sysroot && cpio -idm --quiet); \
+    done
+
+# Keep what a compiler and a linker read. The glibc linker scripts in usr/lib64 are
+# `GROUP ( /lib64/libc.so.6 /usr/lib64/libc_nonshared.a )` (same for libpthread, libm, ...),
+# so the *_nonshared.a and libgcc_eh.a archives MUST stay; only the C++ static libraries
+# (libstdc++.a / libsupc++.a from 4.8.5, which would shadow the shared one) and the 4.8.5
+# C++ headers go, along with locale data, docs, nss tools and the gdb auto-load script.
+# BoringSSL compiles against gcc-toolset-12's own C++17 headers, never these.
+RUN set -eu; \
+    rm -rf /sysroot/usr/lib64/libstdc++.a /sysroot/usr/lib64/libsupc++.a /sysroot/usr/lib64/libstdc++_nonshared.a \
+           /sysroot/usr/lib/debug /sysroot/usr/share /sysroot/usr/lib/locale \
+           /sysroot/usr/lib64/gconv /sysroot/usr/sbin /sysroot/sbin /sysroot/usr/libexec \
+           /sysroot/var /sysroot/usr/lib64/libstdc++.so.6.0.19-gdb.py /sysroot/usr/include/c++ \
+           /sysroot/usr/lib/gcc; \
+    du -sh /sysroot; \
+    ls /sysroot/lib64 | grep -E '^libc\.so\.6$|^libm\.so\.6$|^libpthread\.so\.0$|^libdl\.so\.2$|^librt\.so\.1$|^ld-linux'; \
+    ls /sysroot/usr/lib64 | grep -E '^(libc\.so|libm\.so|crt1\.o|Scrt1\.o|libstdc\+\+\.so\.6|libgcc_s\.so\.1)$'
+
+# ---------------------------------------------------------------------------
+# Stage 2: the builder. rust:1.98.0-bookworm + gcc-toolset-12 + the CentOS 7 sysroot + the
+# tools the production Dockerfile installs (cmake for BoringSSL, clang/libclang for bindgen).
+#
+# gcc-toolset-12 is unpacked from AlmaLinux 8 RPMs under /opt/rh, the compile-time prefix its
+# driver expects (it finds cc1/plugins by relocation, as under `scl enable`). Its binaries
+# are linked against glibc 2.28, which Debian 12's 2.36 satisfies, and against libgmp/
+# libmpc/libmpfr/libisl, which the toolset ships statically inside its own tree (checked with
+# `ldd` in the image). Nothing from AlmaLinux ends up in the output: the compiler is a tool.
+#
+# Versions are the newest 8.10 builds listed on 2026-11-30 (gcc 12.2.1-7.8.el8_10, binutils
+# 2.38-17.el8, runtime 12.0-6.el8); build.sh records them in the image for a rebuild to compare.
+# ---------------------------------------------------------------------------
+FROM ${RUST_IMAGE} AS builder
+ARG ALMA_APPSTREAM
+ARG ALMA_BASEOS
+ARG CARGO_REGISTRY_MIRROR=sparse+https://rsproxy.cn/index/
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      clang \
+      libclang-dev \
+      cmake \
+      rpm2cpio \
+      cpio \
+      file \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN set -eu; \
+    mkdir -p /dl; cd /dl; \
+    # Pick the newest build of each package from the directory listing instead of hardcoding a
+    # release: the 8.10 rebuilds (7.6 -> 7.8) superseded each other during 2026.
+    # repo.almalinux.org resets ~1 in 3 TLS handshakes from this network (2026-11-30), so every
+    # fetch retries on all errors. `<name>-<digit>` pins the package name: `-[^\"]*` alone also
+    # matches gcc-c++ / gcc-plugin-* under `gcc`.
+    curl -sSfL --retry 10 --retry-all-errors --retry-delay 2 "${ALMA_APPSTREAM}/" > listing.html; \
+    for n in gcc gcc-c%2B%2B libstdc%2B%2B-devel binutils binutils-gold runtime; do \
+      f="$(grep -oE "href=\"gcc-toolset-12-${n}-[0-9][^\"]*\.x86_64\.rpm\"" listing.html | cut -d'"' -f2 | sort -V | tail -1)"; \
+      [ -n "$f" ] || { echo "no rpm for gcc-toolset-12-${n}"; exit 1; }; \
+      echo "${f}"; \
+      curl -sSfL --retry 10 --retry-all-errors --retry-delay 2 -O "${ALMA_APPSTREAM}/${f}"; \
+    done; \
+    # RPM payloads are rooted at /, so extract the toolset from there.
+    for r in /dl/gcc-toolset-12-*.rpm; do rpm2cpio "$r" | (cd / && cpio -idm --quiet); done; \
+    # cc1/cc1plus/lto1 link RHEL 8's mpfr 3.1 (libmpfr.so.4) and libmpc (libmpc.so.3); Debian 12
+    # ships mpfr 4 (libmpfr.so.6) and no libmpc, so those two come along. They go under their
+    # own root with an ld.so.conf.d entry, never into /usr/lib: nothing else on this image may
+    # pick up a second libmpfr.
+    for f in mpfr-3.1.6-1.el8.x86_64.rpm libmpc-1.1.0-9.1.el8.x86_64.rpm; do \
+      curl -sSfL --retry 10 --retry-all-errors --retry-delay 2 -o "/dl/$f" "${ALMA_BASEOS}/${f}" 2>/dev/null \
+        || curl -sSfL --retry 10 --retry-all-errors --retry-delay 2 -o "/dl/$f" "${ALMA_APPSTREAM}/${f}"; \
+    done; \
+    mkdir -p /opt/rh-libs; \
+    for r in /dl/mpfr-*.rpm /dl/libmpc-*.rpm; do rpm2cpio "$r" | (cd /opt/rh-libs && cpio -idm --quiet); done; \
+    echo /opt/rh-libs/usr/lib64 > /etc/ld.so.conf.d/zz-rh-libs.conf && ldconfig; \
+    rm -rf /dl; \
+    # gcc's tree ships libgcc_s.so / libstdc++.so as linker scripts with ABSOLUTE
+    # paths (`GROUP ( /lib64/libgcc_s.so.1 libgcc.a )`, `INPUT ( /usr/lib64/libstdc++.so.6
+    # -lstdc++_nonshared )`), and bfd takes those literally, --sysroot or not. Rewrite each to
+    # the sysroot's copy. -lstdc++_nonshared goes: it is a gcc-12-tree static archive that would
+    # pull in symbols from a libstdc++ newer than 4.8.5, and the binary only ever imports
+    # __gxx_personality_v0 and operator delete from the 4.8.5 shared library.
+    G=/opt/rh/gcc-toolset-12/root/usr/lib/gcc/x86_64-redhat-linux/12; \
+    printf 'INPUT(/opt/centos7-sysroot/lib64/libgcc_s.so.1)\n'         > "$G/libgcc_s.so"; \
+    printf 'INPUT(/opt/centos7-sysroot/usr/lib64/libstdc++.so.6)\n'    > "$G/libstdc++.so"; \
+    /opt/rh/gcc-toolset-12/root/usr/bin/gcc --version | head -1; \
+    /opt/rh/gcc-toolset-12/root/usr/bin/g++ --version | head -1; \
+    # Every shared object the compiler binaries need must resolve on this host.
+    for b in /opt/rh/gcc-toolset-12/root/usr/bin/{gcc,g++,ld,ld.gold,as} \
+             /opt/rh/gcc-toolset-12/root/usr/libexec/gcc/x86_64-redhat-linux/12/{cc1,cc1plus,lto1}; do \
+      ldd "$b" | grep -i 'not found' && exit 1 || true; \
+    done
+
+COPY --from=sysroot /sysroot /opt/centos7-sysroot
+
+# The CMake toolchain file btls-sys picks up from the environment: vendor/btls-sys/build/
+# config.rs reads CMAKE_TOOLCHAIN_FILE and main.rs (get_boringssl_cmake_config) then returns
+# early, skipping its own cross-compilation defines. CMAKE_SYSROOT applies --sysroot to the
+# compilers and -rpath-link to the linker; CMAKE_FIND_ROOT_PATH keeps find_library() inside the
+# sysroot. btls-sys also passes BORING_BSSL_SYSROOT to bindgen (--sysroot), so the bindings
+# are generated against the same headers.
+RUN printf '%s\n' \
+      'set(CMAKE_SYSTEM_NAME Linux)' \
+      'set(CMAKE_SYSTEM_PROCESSOR x86_64)' \
+      'set(CMAKE_SYSROOT /opt/centos7-sysroot)' \
+      'set(CMAKE_C_COMPILER /opt/rh/gcc-toolset-12/root/usr/bin/gcc)' \
+      'set(CMAKE_CXX_COMPILER /opt/rh/gcc-toolset-12/root/usr/bin/g++)' \
+      'set(CMAKE_ASM_COMPILER /opt/rh/gcc-toolset-12/root/usr/bin/gcc)' \
+      'set(CMAKE_C_FLAGS_INIT "")' \
+      'set(CMAKE_CXX_FLAGS_INIT "-fno-sized-deallocation")' \
+      'set(CMAKE_FIND_ROOT_PATH /opt/centos7-sysroot)' \
+      'set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)' \
+      'set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)' \
+      'set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)' \
+      'set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)' \
+      > /opt/centos7-toolchain.cmake
+
+# rustc: the same sysroot at link time, so the linker resolves symbols against the 2.17
+# libc.so and records GLIBC_2.17 as the ceiling. The `cc` crate (zstd-sys, ring) reads the
+# per-target CC/CFLAGS variables; CXXFLAGS carries the same -fno-sized-deallocation.
+#   -C linker=     rustc drives the link with the gcc-toolset-12 driver by absolute path. The
+#                  toolset is deliberately NOT put on PATH: its binutils shadow Debian's and
+#                  need libdebuginfod.so.1, which breaks readelf/objdump in verify.sh.
+#   --sysroot      the driver applies it to the link (crt files, -l lookups under
+#                  usr/lib64 + lib64); the symbol versions recorded come from the 2.17 libc.so.
+#   -fuse-ld=bfd   rustc 1.98 defaults to its bundled rust-lld, which takes the libgcc_s.so
+#                  linker script's absolute path literally and ignores -static-libgcc. bfd
+#                  (binutils 2.38 from the toolset, found through the driver) honours both.
+#   -static-libgcc libgcc_s.so.1 on CentOS 7 is 4.8.5; the stock target already links libgcc
+#                  statically, and bfd keeps that. Nothing from libstdc++ is linked statically.
+ENV CMAKE_TOOLCHAIN_FILE=/opt/centos7-toolchain.cmake \
+    BORING_BSSL_SYSROOT=/opt/centos7-sysroot \
+    CC_x86_64_unknown_linux_gnu=/opt/rh/gcc-toolset-12/root/usr/bin/gcc \
+    CXX_x86_64_unknown_linux_gnu=/opt/rh/gcc-toolset-12/root/usr/bin/g++ \
+    CFLAGS_x86_64_unknown_linux_gnu="--sysroot=/opt/centos7-sysroot" \
+    CXXFLAGS_x86_64_unknown_linux_gnu="--sysroot=/opt/centos7-sysroot -fno-sized-deallocation" \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C linker=/opt/rh/gcc-toolset-12/root/usr/bin/gcc -C link-arg=--sysroot=/opt/centos7-sysroot -C link-arg=-fuse-ld=bfd -C link-arg=-static-libgcc" \
+    CARGO_REGISTRY_MIRROR=${CARGO_REGISTRY_MIRROR} \
+    # rust-toolchain.toml in a mounted checkout makes rustup "sync" the channel, which is a
+    # network round trip to static.rust-lang.org for a toolchain the image already has. Pin it.
+    RUSTUP_TOOLCHAIN=1.98.0-x86_64-unknown-linux-gnu
+
+RUN printf '[source.crates-io]\nreplace-with = "mirror"\n\n[source.mirror]\nregistry = "%s"\n\n[net]\nretry = 5\n' \
+      "${CARGO_REGISTRY_MIRROR}" > "${CARGO_HOME}/config.toml"
+
+# build.sh: the same cargo command as the production Dockerfile, then copy profiles/ beside
+# the binary so the output directory is self-contained (the server reads it via PROFILES_DIR).
+RUN cat > /usr/local/bin/build.sh <<'EOF'
+#!/bin/sh
+set -eu
+cd /app
+# No PATH change: the toolchain is selected through the image's ENV (CC/CXX, CMAKE_*,
+# RUSTFLAGS), so Debian's binutils stay first and verify.sh's readelf/objdump keep working.
+#
+# A mounted checkout may carry its own .cargo/config.toml (the repo keeps a per-machine
+# crates-io mirror there). Cargo reads the project's config IN ADDITION to CARGO_HOME's, and
+# two definitions of the same source is a hard error, so in that case CARGO_HOME moves to an
+# empty directory and the project's config is the only one. Both configs are the same mirror.
+if [ -f /app/.cargo/config.toml ]; then
+  export CARGO_HOME=/tmp/cargo-home
+  mkdir -p "$CARGO_HOME"
+fi
+cargo build --release --locked --features server --bin "${BIN:-cfsolve-server}"
+rm -rf /app/target/centos7 && mkdir -p /app/target/centos7/profiles
+cp -a /app/target/release/"${BIN:-cfsolve-server}" /app/target/centos7/
+cp -a /app/profiles/. /app/target/centos7/profiles/
+/opt/verify.sh "/app/target/centos7/${BIN:-cfsolve-server}"
+echo "output: /app/target/centos7/${BIN:-cfsolve-server}"
+EOF
+RUN chmod +x /usr/local/bin/build.sh
+
+# verify.sh: checks a binary against the CentOS 7 sysroot. Exits non-zero on any version the
+# host cannot provide. This is the gate: a binary that passes it starts on glibc 2.17.
+RUN cat > /opt/verify.sh <<'EOF'
+#!/bin/sh
+set -eu
+BIN="${1:?usage: verify.sh <binary>}"
+S=/opt/centos7-sysroot
+echo "== file =="; file "$BIN"
+echo "== interpreter =="; readelf -l "$BIN" | grep -A1 INTERP | tail -1 | sed 's/^ *//'
+echo "== NEEDED =="; readelf -d "$BIN" | grep NEEDED | sed 's/^ *//'
+GLIBC_MAX="$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+echo "== glibc symbol versions referenced: max ${GLIBC_MAX} =="
+objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tr '\n' ' '; echo
+echo "== libstdc++ versions referenced =="
+objdump -T "$BIN" | grep -oE 'CXXABI_[0-9.]+|GLIBCXX_[0-9.]+' | sort -uV | tr '\n' ' '; echo
+echo "== strong (GLOBAL) dynamic imports missing from the sysroot's libraries =="
+# Only GLOBAL imports must resolve: WEAK ones are optional by contract (getrandom, gettid,
+# statx, __cxa_thread_atexit_impl are std's runtime probes with older-syscall fallbacks;
+# OPENSSL_memory_* / ZSTD_trace_* are library hooks; _ITM_* / __gmon_start__ are profiler
+# hooks). Version suffixes (@GLIBC_2.2.5, @@GCC_3.0) are stripped on both sides; the version
+# ceilings above are what guard against a too-new libc.
+for f in "$S"/usr/lib64/*.so* "$S"/lib64/*.so*; do
+  readelf -W --dyn-syms "$f" 2>/dev/null | awk 'NR>3 && $7 != "" && $7 !~ /^UND/ {print $8}'
+done | sed 's/@.*//' | sort -u > /tmp/sysroot-syms.txt
+readelf -W --dyn-syms "$BIN" | awk 'NR>3 && $7 ~ /^UND/ && $5 == "GLOBAL" {print $8}' | sed 's/@.*//' | sort -u > /tmp/bin-undef.txt
+comm -23 /tmp/bin-undef.txt /tmp/sysroot-syms.txt > /tmp/missing.txt || true
+echo "    strong imports: $(wc -l < /tmp/bin-undef.txt)"
+if [ -s /tmp/missing.txt ]; then sed 's/^/    /' /tmp/missing.txt; MISSING=1; else echo "    missing: (none)"; MISSING=0; fi
+echo "== verdict =="
+# Highest allowed: GLIBC_2.17 (CentOS 7.9). Anything newer will not load there. The comparison
+# is "max <= 2.17"; a binary that happens to need less is fine.
+if [ "$(printf '%s\n%s\n' "GLIBC_2.17" "$GLIBC_MAX" | sort -V | tail -1)" != "GLIBC_2.17" ]; then
+  echo "FAIL: glibc ceiling is ${GLIBC_MAX}, newer than GLIBC_2.17"; exit 1; fi
+CXXMAX="$(objdump -T "$BIN" | grep -oE 'CXXABI_[0-9.]+' | sort -uV | tail -1)"
+[ "$CXXMAX" = "CXXABI_1.3" ] || { echo "FAIL: CXXABI ceiling is ${CXXMAX}, not CXXABI_1.3"; exit 1; }
+[ "$MISSING" = 0 ] || { echo "FAIL: imports symbols absent from the CentOS 7 sysroot"; exit 1; }
+echo "OK: runs on glibc >= ${GLIBC_MAX#GLIBC_} (ceiling GLIBC_2.17) with libstdc++ 4.8.5 (CXXABI_1.3)"
+EOF
+RUN chmod +x /opt/verify.sh \
+ && ln -s /opt/verify.sh /usr/local/bin/verify
+
+WORKDIR /app

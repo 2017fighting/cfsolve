@@ -30,6 +30,11 @@ pub struct Config {
     /// How many finished debug captures stay on disk. The ring keeps the last `keep` requests
     /// by completion time; 20 captures is about 160 MB at the measured 7.6–9 MB per solve.
     pub debug_artifacts_keep: usize,
+    /// Where the built-in profiles are read from. `PROFILES_DIR` when set; otherwise the
+    /// `profiles/` directory of the source tree the binary was compiled from, which is where
+    /// the container image puts it (`/app/profiles`). A binary copied onto a host without the
+    /// source tree, as the CentOS 7 build is, names the directory explicitly.
+    pub profiles_dir: PathBuf,
 }
 
 /// A variable with a bad value.
@@ -78,6 +83,9 @@ pub fn from_env() -> Result<Config, Invalid> {
         log_level: log_level("LOG_LEVEL", "info")?,
         debug_artifacts_dir: artifacts_dir("DEBUG_ARTIFACTS_DIR")?,
         debug_artifacts_keep: number("DEBUG_ARTIFACTS_KEEP", 20, 1, 1_000)? as usize,
+        profiles_dir: artifacts_dir("PROFILES_DIR")?.unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("profiles")
+        }),
         token: match token {
             Token::Unset => {
                 tracing::warn!("CFSOLVE_SERVER_TOKEN unset; the API is open");
@@ -263,6 +271,7 @@ mod tests {
             "CFSOLVE_SERVER_TOKEN",
             "DEBUG_ARTIFACTS_DIR",
             "DEBUG_ARTIFACTS_KEEP",
+            "PROFILES_DIR",
         ];
         let vars: Vec<_> = names.iter().map(|name| (*name, None)).collect();
         let config = with_vars(&vars, from_env).unwrap();
@@ -276,6 +285,27 @@ mod tests {
         assert_eq!(config.token, None);
         assert_eq!(config.debug_artifacts_dir, None, "capture off by default");
         assert_eq!(config.debug_artifacts_keep, 20);
+        // The default is the source tree's profiles/, which is /app/profiles in the image.
+        assert_eq!(
+            config.profiles_dir,
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("profiles")
+        );
+    }
+
+    /// A binary copied off the build tree (the CentOS 7 build) names its profiles directory.
+    #[test]
+    fn profiles_dir_follows_the_environment() {
+        let config = with_vars(&[("PROFILES_DIR", Some(" /opt/cfsolve/profiles "))], from_env)
+            .unwrap();
+        assert_eq!(config.profiles_dir, PathBuf::from("/opt/cfsolve/profiles"));
+        for blank in ["", "  "] {
+            let config = with_vars(&[("PROFILES_DIR", Some(blank))], from_env).unwrap();
+            assert_eq!(
+                config.profiles_dir,
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("profiles"),
+                "{blank:?} falls back to the build tree"
+            );
+        }
     }
 
     /// The capture directory is off until it is named, and the ring's size is read and bounded.

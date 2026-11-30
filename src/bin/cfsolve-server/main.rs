@@ -3,8 +3,6 @@
 //! load or verify, since a service that starts misconfigured looks healthy while solving
 //! nothing.
 
-use std::path::Path;
-
 use anyhow::{Context, Result};
 use cfsolve::server::{Profiles, Server, from_env};
 use tokio::runtime::Builder;
@@ -31,11 +29,8 @@ async fn serve() -> Result<()> {
         authentication = config.token.is_some(),
         "starting"
     );
-    let profiles = Profiles::load(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles"),
-        &config.default_profile,
-    )
-    .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let profiles = Profiles::load(&config.profiles_dir, &config.default_profile)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
     let names: Vec<_> = profiles.names();
     tracing::info!(profiles = ?names, default = %config.default_profile, "profiles loaded and verified");
     let server = Server::new(config, profiles);
