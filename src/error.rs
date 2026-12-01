@@ -356,7 +356,7 @@ mod tests {
         assert!(Error::Unsupported(anyhow::anyhow!("x")).page().is_none());
     }
 
-    /// A page that answered 403 without a challenge, as the tests build one.
+    /// A page the solve stopped on, as the tests build one: a 403 without a challenge by default.
     fn blocked_page() -> Box<PageDocument> {
         Box::new(PageDocument::new(
             Url::parse("https://example.com/").unwrap(),

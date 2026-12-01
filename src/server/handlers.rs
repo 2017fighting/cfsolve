@@ -775,7 +775,8 @@ fn stopped_page(error: &Error, include_response: bool) -> Option<Page> {
     error.page().map(page_of)
 }
 
-/// The cleared page as the contract returns it, cut at the character limit.
+/// A page as the contract returns it, cut at the character limit: the cleared page on success,
+/// or the page a solve stopped on for `details.page`.
 fn page_of(document: &crate::PageDocument) -> Page {
     let html_bytes = document.html.len() as u64;
     let truncated = document.html.chars().count() > HTML_LIMIT;

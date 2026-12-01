@@ -251,13 +251,14 @@ fn solve_error(error: &Error) -> ApiError {
             api.details.upstream_status = Some(status.as_u16());
             api
         }
-        Error::NotChallenged { .. } => {
+        Error::NotChallenged { page } => {
             let mut api = ApiError::new(
                 422,
                 ErrorCode::NotAChallengePage,
                 "the page answered without a challenge page",
             );
-            api.details.upstream_status = Some(200);
+            // The page is the answer: report the status it actually came with, not a assumed 200.
+            api.details.upstream_status = Some(page.status.as_u16());
             api
         }
         Error::Rejected { stage, .. } => {
