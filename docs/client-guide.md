@@ -132,6 +132,10 @@ curl -x "$PROXY" -A "$UA" -H "Cookie: $COOKIE_HEADER" https://www.example.com/  
 - `cookies[]` 是结构化的，往自己的 jar 里写时注意 **`domain: null` 表示 host-only**，
   不要自己补父域。
 - 默认不回页面（`include_response: true` 才回）。你本来就要自己再请求一次。
+- **`include_response: true` 也会跟着 `not_a_challenge_page` 回来**：那页没有盾时，服务已经替你 GET 过了，
+  `details.page.html` 就是源站页面（2xx 时直接当交付物用，省一次请求；非 2xx 时是源站的错误页，
+  `details.upstream_status` 告诉你是哪个）。`/clearance/from-response` 上它是你传进去的 `html`
+  （该端点默认开着，用 `include_response: false` 关掉），对你没有新信息。
 
 **`/clearance` 不收 `html`**：它是「服务自己 GET 导航」，给 `url` 就行。手里已经有挑战页 HTML 的情况
 ——哪怕你的原始请求是 GET——用下一个端点 `/clearance/from-response`，它收 `html`：

@@ -240,7 +240,7 @@ fn solve_error(error: &Error) -> ApiError {
             ErrorCode::UpstreamUnreachable,
             "a request to the challenge failed on the network",
         ),
-        Error::Blocked { status } => not_a_challenge_page(status.as_u16()),
+        Error::Blocked { status, .. } => not_a_challenge_page(status.as_u16()),
         Error::Challenged { status } => {
             let mut api = ApiError::new(
                 422,
@@ -251,7 +251,7 @@ fn solve_error(error: &Error) -> ApiError {
             api.details.upstream_status = Some(status.as_u16());
             api
         }
-        Error::NotChallenged => {
+        Error::NotChallenged { .. } => {
             let mut api = ApiError::new(
                 422,
                 ErrorCode::NotAChallengePage,
@@ -319,6 +319,16 @@ mod tests {
 
     fn network() -> Error {
         Error::Network(anyhow::anyhow!(std::io::Error::other("reset")))
+    }
+
+    /// A page that answered `status` without a challenge, as the tests build one.
+    fn stopped_at(status: StatusCode, html: &str) -> Box<crate::PageDocument> {
+        Box::new(crate::PageDocument::new(
+            url::Url::parse("https://example.com/").unwrap(),
+            status,
+            html.to_owned(),
+            None,
+        ))
     }
 
     fn refused(stage: Stage) -> Error {
@@ -491,6 +501,7 @@ mod tests {
             (
                 Error::Blocked {
                     status: StatusCode::FORBIDDEN,
+                    page: stopped_at(StatusCode::FORBIDDEN, "<h1>403</h1>"),
                 },
                 ErrorCode::NotAChallengePage,
                 422,
@@ -502,7 +513,13 @@ mod tests {
                 ErrorCode::ChallengePageNotCleared,
                 422,
             ),
-            (Error::NotChallenged, ErrorCode::NotAChallengePage, 422),
+            (
+                Error::NotChallenged {
+                    page: stopped_at(StatusCode::OK, "<h1>home</h1>"),
+                },
+                ErrorCode::NotAChallengePage,
+                422,
+            ),
             (
                 refused(Stage::Orchestrator),
                 ErrorCode::CloudflareRejected,
@@ -533,6 +550,7 @@ mod tests {
         let blocked = map_solve(
             &Error::Blocked {
                 status: StatusCode::SERVICE_UNAVAILABLE,
+                page: stopped_at(StatusCode::SERVICE_UNAVAILABLE, "<h1>503</h1>"),
             },
             Endpoint::Clearance,
             1,

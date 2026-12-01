@@ -6,6 +6,7 @@ use std::{fmt, io};
 
 use wreq::StatusCode;
 
+use crate::http::PageDocument;
 use crate::session::{SinkFailed, Stage};
 
 /// A failed solve, or a profile that cannot solve.
@@ -16,10 +17,14 @@ pub enum Error {
     Config(anyhow::Error),
     /// A request failed or timed out. Retrying may succeed.
     Network(anyhow::Error),
-    /// The page answered with an error status and no challenge.
+    /// The page answered with an error status and no challenge. `page` is that response, for
+    /// a service that was asked to return it.
+    #[non_exhaustive]
     Blocked {
         /// HTTP status of the response that blocked navigation.
         status: StatusCode,
+        /// The response that blocked navigation, boxed so [`Error`] stays pointer-sized.
+        page: Box<PageDocument>,
     },
     /// A Turnstile solve received a challenge page with `status` instead of the requested page.
     /// Use [`Browser::clear`](crate::Browser::clear) to clear it.
@@ -27,8 +32,13 @@ pub enum Error {
         /// HTTP status of the challenge-page response.
         status: StatusCode,
     },
-    /// The page answered without a challenge page, so there was nothing to clear.
-    NotChallenged,
+    /// The page answered without a challenge page, so there was nothing to clear. `page` is
+    /// that response, for a service that was asked to return it.
+    #[non_exhaustive]
+    NotChallenged {
+        /// The response that held no challenge, boxed so [`Error`] stays pointer-sized.
+        page: Box<PageDocument>,
+    },
     /// Cloudflare refused the answers it was sent at `stage`. A new solve may succeed.
     Rejected {
         /// Payload stage whose answers were refused.
@@ -65,7 +75,25 @@ impl Error {
             | Self::Sink(error)
             | Self::Analysis(error)
             | Self::Unsupported(error) => stage_on(error),
-            Self::Blocked { .. } | Self::Challenged { .. } | Self::NotChallenged => None,
+            Self::Blocked { .. } | Self::Challenged { .. } | Self::NotChallenged { .. } => None,
+        }
+    }
+
+    /// The response the solve stopped on, when the page itself was the failure: [`Blocked`] and
+    /// [`NotChallenged`] hold the document they answered with. The other variants hold none.
+    ///
+    /// [`Blocked`]: Self::Blocked
+    /// [`NotChallenged`]: Self::NotChallenged
+    pub fn page(&self) -> Option<&PageDocument> {
+        match self {
+            Self::Blocked { page, .. } | Self::NotChallenged { page } => Some(page.as_ref()),
+            Self::Config(_)
+            | Self::Network(_)
+            | Self::Challenged { .. }
+            | Self::Rejected { .. }
+            | Self::Sink(_)
+            | Self::Analysis(_)
+            | Self::Unsupported(_) => None,
         }
     }
 
@@ -117,12 +145,12 @@ impl fmt::Display for Error {
             | Self::Sink(error)
             | Self::Analysis(error)
             | Self::Unsupported(error) => fmt::Display::fmt(error, formatter),
-            Self::Blocked { status } => write!(formatter, "the page answered HTTP {status}"),
+            Self::Blocked { status, .. } => write!(formatter, "the page answered HTTP {status}"),
             Self::Challenged { status } => write!(
                 formatter,
                 "the page answered HTTP {status} with a challenge page; clear it before solving its widget"
             ),
-            Self::NotChallenged => {
+            Self::NotChallenged { .. } => {
                 formatter.write_str("the page answered without a challenge page")
             }
         }
@@ -139,7 +167,7 @@ impl StdError for Error {
             | Self::Sink(error)
             | Self::Analysis(error)
             | Self::Unsupported(error) => error.source(),
-            Self::Blocked { .. } | Self::Challenged { .. } | Self::NotChallenged => None,
+            Self::Blocked { .. } | Self::Challenged { .. } | Self::NotChallenged { .. } => None,
         }
     }
 }
@@ -297,6 +325,51 @@ fn stage_on(error: &anyhow::Error) -> Option<Stage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::mem::size_of;
+    use url::Url;
+
+    /// `Error` rides on every failure path, so the two variants that carry a page hold it by
+    /// pointer: the enum must stay as small as it was before they carried one. This is the same
+    /// budget `clippy::result_large_err` holds every `Result` over `Error` to.
+    #[test]
+    fn carrying_a_page_does_not_grow_the_error() {
+        assert!(
+            size_of::<Error>() <= 2 * size_of::<usize>(),
+            "`Error` is {} bytes; the page must be held by a `Box`",
+            size_of::<Error>()
+        );
+    }
+
+    #[test]
+    fn the_page_is_on_the_variants_whose_page_was_the_problem() {
+        let not_challenged = Error::NotChallenged {
+            page: blocked_page(),
+        };
+        assert_eq!(page_html(&not_challenged), Some("<h1>403</h1>"));
+        assert!(
+            Error::Challenged {
+                status: StatusCode::OK,
+            }
+            .page()
+            .is_none()
+        );
+        assert!(Error::Unsupported(anyhow::anyhow!("x")).page().is_none());
+    }
+
+    /// A page that answered 403 without a challenge, as the tests build one.
+    fn blocked_page() -> Box<PageDocument> {
+        Box::new(PageDocument::new(
+            Url::parse("https://example.com/").unwrap(),
+            StatusCode::FORBIDDEN,
+            "<h1>403</h1>".to_owned(),
+            None,
+        ))
+    }
+
+    /// The page an error carries, as the tests compare it.
+    fn page_html(error: &Error) -> Option<&str> {
+        error.page().map(|page| page.html.as_str())
+    }
 
     #[test]
     fn classifies_by_the_marker_beneath_any_context() {
@@ -309,10 +382,12 @@ mod tests {
         assert_eq!(format!("{refused:#}"), "sending the probes: refused");
         let blocked = anyhow::Error::new(Error::Blocked {
             status: StatusCode::FORBIDDEN,
+            page: blocked_page(),
         });
         let blocked = Error::classify(blocked.context("solving the widget"));
-        assert!(matches!(blocked, Error::Blocked { status } if status == 403));
+        assert!(matches!(blocked, Error::Blocked { status, .. } if status == 403));
         assert_eq!(blocked.to_string(), "the page answered HTTP 403 Forbidden");
+        assert_eq!(page_html(&blocked), Some("<h1>403</h1>"));
         let unknown = Error::classify(anyhow::anyhow!("no orchestrator path"));
         assert!(matches!(unknown, Error::Unsupported(_)));
     }
@@ -414,6 +489,12 @@ mod tests {
         assert_eq!(Error::classify(no_cookie).stage(), Some(Stage::Clearance));
         let refused = anyhow::Error::new(Refused::new(Stage::Interaction, "refused"));
         assert_eq!(Error::classify(refused).stage(), Some(Stage::Interaction));
-        assert_eq!(Error::NotChallenged.stage(), None);
+        assert_eq!(
+            Error::NotChallenged {
+                page: blocked_page()
+            }
+            .stage(),
+            None
+        );
     }
 }

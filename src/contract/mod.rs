@@ -164,6 +164,12 @@ pub struct ErrorBody {
 /// Structured facts about an error, so callers need not parse `message`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorDetails {
+    /// The response the solve stopped on, when the page itself was the failure and the caller
+    /// asked for it with `include_response`: present on `not_a_challenge_page`, so a `/clearance`
+    /// caller who only wanted the page need not fetch it again. On `/clearance/from-response` it
+    /// is the `html` the caller sent. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<Page>,
     /// Same as the `X-Request-Id` header.
     pub request_id: String,
     /// The one retry instruction to read: resend the same request, fetch new input first, or

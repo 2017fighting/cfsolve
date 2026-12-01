@@ -668,6 +668,7 @@ async fn run(
             // retry.
             let error = classify_failure(error, server, observe.observe.build().as_deref());
             let mut api = map_solve(&error, endpoint, attempts, proxy.key());
+            api.details.page = stopped_page(&error, include_response);
             api.details.request_id = request_id.clone();
             api.details.queue_depth = Some(server.gate.queue_depth());
             warn_failure(&request_id, endpoint, &common, &api, &format!("{error:#}"));
@@ -764,6 +765,16 @@ fn warn_failure(
     );
 }
 
+/// The page the solve stopped on, for `details.page`: only when the caller asked for it with
+/// `include_response`, since it can be 2 MiB and a caller who wanted a clearance has no use for
+/// the site's error page. Only the failures whose page was the problem carry one.
+fn stopped_page(error: &Error, include_response: bool) -> Option<Page> {
+    if !include_response {
+        return None;
+    }
+    error.page().map(page_of)
+}
+
 /// The cleared page as the contract returns it, cut at the character limit.
 fn page_of(document: &crate::PageDocument) -> Page {
     let html_bytes = document.html.len() as u64;
@@ -848,6 +859,41 @@ mod tests {
             html,
             None,
         )
+    }
+
+    fn stopped_at(status: Status, html: &str) -> crate::PageDocument {
+        crate::PageDocument::new(
+            Url::parse("https://example.com/").unwrap(),
+            status,
+            html.to_owned(),
+            None,
+        )
+    }
+
+    /// The page the solve stopped on reaches the caller as `details.page` — address, status and
+    /// content included — only when the caller asked for it, and only when that page was the
+    /// problem.
+    #[test]
+    fn the_stopped_page_is_returned_only_when_asked_for() {
+        let stopped = Error::Blocked {
+            status: Status::FORBIDDEN,
+            page: Box::new(stopped_at(Status::FORBIDDEN, "<h1>403</h1>")),
+        };
+        let mut asked = map_solve(&stopped, Endpoint::Clearance, 1, "direct");
+        asked.details.page = stopped_page(&stopped, true);
+        let details = serde_json::to_value(&asked.details).unwrap();
+        assert_eq!(details["page"]["url"], "https://example.com/");
+        assert_eq!(details["page"]["status"], 403);
+        assert_eq!(details["page"]["html"], "<h1>403</h1>");
+        assert_eq!(details["page"].get("truncated"), None, "under the limit");
+
+        let mut not_asked = map_solve(&stopped, Endpoint::Clearance, 1, "direct");
+        not_asked.details.page = stopped_page(&stopped, false);
+        let details = serde_json::to_value(&not_asked.details).unwrap();
+        assert_eq!(details.get("page"), None, "not asked for, not sent");
+
+        let unsupported = Error::Unsupported(anyhow::anyhow!("no orchestrator path"));
+        assert!(stopped_page(&unsupported, true).is_none());
     }
 
     /// The budget applies the request's clamped value, else the default.

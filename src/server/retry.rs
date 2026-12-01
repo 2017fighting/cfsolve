@@ -34,7 +34,22 @@ pub(crate) fn backoff(jitter: u64) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PageDocument;
     use crate::Stage;
+    use url::Url;
+    use wreq::StatusCode;
+
+    /// A page that answered 200 without a challenge, as the tests build one.
+    fn unchallenged() -> Error {
+        Error::NotChallenged {
+            page: Box::new(PageDocument::new(
+                Url::parse("https://example.com/").unwrap(),
+                StatusCode::OK,
+                String::new(),
+                None,
+            )),
+        }
+    }
 
     #[test]
     fn only_transport_failures_refusals_and_analysis_retry() {
@@ -59,7 +74,7 @@ mod tests {
             Error::Config(anyhow::anyhow!("x")),
             Error::Unsupported(anyhow::anyhow!("x")),
             Error::Sink(anyhow::anyhow!("x")),
-            Error::NotChallenged,
+            unchallenged(),
         ] {
             assert!(!should_retry(&error, Duration::from_secs(60)), "{error}");
         }

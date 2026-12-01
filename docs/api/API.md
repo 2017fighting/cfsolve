@@ -402,7 +402,8 @@ siteverify 会比对），换 profile = 丢弃旧 token。
 }
 ```
 
-`include_response: true` 时在同一形状上多一个 `page` 键（结构同 §7.3）。
+`include_response: true` 时在同一形状上多一个 `page` 键（结构同 §7.3）。同一个开关也作用于
+**错误路径**：`not_a_challenge_page` 时（§9）`details.page` 就是服务手里那份页面；其余错误码不带这个键。
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
@@ -688,6 +689,12 @@ form 字段）。正确表述是「替调用方把 clearance form 交上去，�
   它不等于「这个错误是临时的」。尤其 `/clearance/from-response` 有特殊规则（§11）。
 - `details` 可以缺席，但字段名一旦出现就按 §10 的明细表解释。它承载结构化信息（上游状态码、
   失败 stage、可用 profile、等待毫秒数），避免调用方正则解析 `message`。
+- **唯一的例外是 `details.page`**：`not_a_challenge_page` 且请求带了 `include_response: true`
+  时，服务把手里的那份页面原样放进 `details.page`（形状同 §7.3 的 `Page`，含 2 MiB 截断规则）。
+  `POST /clearance` 上它是服务自己 GET 到的那一页：调用方若只是想要页面源码，不必再发一次
+  请求——而那次重发的出口与 UA 都可能与刚才不同。`POST /clearance/from-response` 上它是
+  **你刚传进来的 `html`**（该端点默认就开着 `include_response`，用 `false` 可以省下这次回显），
+  对你没有新信息。不带 `include_response` 时这个键不出现，`message` 仍然不含页面内容。
 - `Content-Type: application/json; charset=utf-8`。**没有 HTML 错误页**，包括 404/405 与
   框架自己产生的拒绝（body 超限、JSON 语法错）。
 - `request_id` 与 07a 的 `X-Request-Id` 同值，便于把响应和日志对上。
@@ -714,8 +721,8 @@ form 字段）。正确表述是「替调用方把 clearance form 交上去，�
 | `not_found` | 404 | `false` | 路径不存在（框架层） | 检查路径；路径前缀由 04a 定 | 全部 |
 | `method_not_allowed` | 405 | `false` | 路径存在但方法不对（框架层）。`Allow` 头给出允许的方法 | 换方法 | 全部 |
 | `payload_too_large` | 413 | `false` | 请求 body 超过上限（默认 4 MiB；`html` 是主要体积来源） | 先确认你给的是响应原始 body，不是编码后的 base64 或 HAR | 全部 |
-| `not_a_challenge_page` | 422 | `false` | 输入不是 CF 的 challenge page：`Blocked{status}`（非 2xx 且不像挑战页）与 `NotChallenged`（2xx 且不像挑战页）**合并**成这一个 code。`details.upstream_status` 是源站状态码（2xx 即 `NotChallenged`）。CF 改版导致页面里再也找不到那一条 orchestrator 路径时也落这里（`src/challenge/orchestrator.rs:52-76` 的 `Ok(None)` 分支） | 别重发。① 你抓的可能是应用自己的 403/429（`details.upstream_status` 会露馅）；② 若确实是 CF 页面，就是本仓库跟不上这次改版 —— 报给运维，别重试 | `clearance`、`from-response` |
-| `challenge_page_not_cleared` | 422 | `false` | `/turnstile` 撞到了 challenge page（`Error::Challenged{status}`，`src/session/widget.rs:164`，只可能由 `Expect::Widget` 产生）。`details.upstream_status` 是那次 403/429 | **换成 `POST /clearance`**（GET 触发）或 `POST /clearance/from-response`（POST 触发），并把 `details.upstream_status` 那一次的 `Set-Cookie` 一并带上。重发 `/turnstile` 不会变好 —— 这就是 `retryable: false` 的含义 | 只有 `/turnstile` |
+| `not_a_challenge_page` | 422 | `false` | 输入不是 CF 的 challenge page：`Blocked{status}`（非 2xx 且不像挑战页）与 `NotChallenged`（2xx 且不像挑战页）**合并**成这一个 code。请求带 `include_response: true` 时，`details.page` 带回服务手里的那份页面（§9）：`/clearance` 上是服务自己 GET 到的，`/clearance/from-response` 上是传入的 `html`，`/turnstile` 没有这个开关。`details.upstream_status` 是源站状态码（2xx 即 `NotChallenged`）。CF 改版导致页面里再也找不到那一条 orchestrator 路径时也落这里（`src/challenge/orchestrator.rs:52-76` 的 `Ok(None)` 分支） | 别重发。① 你抓的可能是应用自己的 403/429（`details.upstream_status` 会露馅）；② 若确实是 CF 页面，就是本仓库跟不上这次改版 —— 报给运维，别重试 | `clearance`、`from-response`、`/turnstile`（仅非 2xx 的 `Blocked`） |
+| `challenge_page_not_cleared` | 422 | `false` | `/turnstile` 撞到了 challenge page（`Error::Challenged{status}`，`src/session/widget.rs:176`，只可能由 `Expect::Widget` 产生）。`details.upstream_status` 是那次 403/429 | **换成 `POST /clearance`**（GET 触发）或 `POST /clearance/from-response`（POST 触发），并把 `details.upstream_status` 那一次的 `Set-Cookie` 一并带上。重发 `/turnstile` 不会变好 —— 这就是 `retryable: false` 的含义 | 只有 `/turnstile` |
 | `queue_full` | 429 | `true` | 有界队列已满（默认 32 个在等），请求被立即拒绝，**没有开始 solve** | 按 `Retry-After` 退避，或换 proxy / 换副本。`details.queue_depth` 给当前队列深度 | 全部 |
 | `internal_error` | 500 | `true` | 服务自身故障、未识别的错误变体（§18 的 default 分支），或**库的程序分析失败但 `cf_build` 没变**（`Error::Analysis`：程序到了、也解析了，但它要的字段不在里面，见 §17） | 原样重发 1 次 —— 服务内部已经重试过 1 次（§15）。仍失败就带着 `request_id` 报运维 | 全部 |
 | `internal_storage_error` | 500 | `false` | 调试产物落盘失败（`Error::Sink`）。只在按需开启产物时可能出现（07b） | 同上；这是服务端故障，不是你的输入问题 | 全部 |
@@ -743,6 +750,7 @@ form 字段）。正确表述是「替调用方把 clearance form 交上去，�
 | `available_profiles` | `unknown_profile` | 本副本可用 profile 名字的数组 |
 | `proxy_host` | 任何通过 proxy 校验后发生的错误 | 脱敏后的 `scheme://host:port`，便于核对「是不是这个出口」 |
 | `queue_depth` / `waited_ms` | `queue_full` / `queue_timeout` | 队列深度 / 实际等待毫秒 |
+| `page` | `not_a_challenge_page`（仅请求带 `include_response: true`） | 服务停下时手里的那份页面（§7.3 的 `Page`，同样受 2 MiB 字符截断）：`/clearance` 上是服务自己 GET 到的，`/clearance/from-response` 上是传入的 `html`。前者用它就不必自己再 GET 一次 |
 
 ---
 
@@ -879,7 +887,7 @@ CF 的挑战流程里，重跑无害；它之后紧接着就是替调用方 `POS
 - 进入 `Stage::Clearance`（含）之后的任何失败 → **不内部重试**，映射为
   `clearance_submit_unknown`（`retryable: false`），把「未知」如实说清楚。
 - 这要求库把 stage 暴露在**所有**错误上，而不是只有 `Rejected`。现在
-  `Error::Network(anyhow::Error)` 不带 stage（`src/error.rs:14-18`），而 `submit_form` 的失败
+  `Error::Network(anyhow::Error)` 不带 stage（`src/error.rs:15-19`），而 `submit_form` 的失败
   只是 `.context("submitting the form")`（`src/http/requests.rs:205-209`），分类成 `Network`
   后无从判断它是不是「已经提交了」。库已实现：stage 挂在错误链上（`Error::stage()`），超时由 `Observe::stage` 回调报告。
 - `Stage` 的 sticky 范围要覆盖 **`Stage::Clearance` 那一发之后的整段**

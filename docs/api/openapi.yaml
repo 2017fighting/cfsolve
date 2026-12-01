@@ -610,6 +610,11 @@ components:
     ErrorDetails:
       type: "object"
       properties:
+        page:
+          anyOf:
+            - $ref: "#/components/schemas/Page"
+            - type: "null"
+          description: "The response the solve stopped on, when the page itself was the failure and the caller\nasked for it with `include_response`: present on `not_a_challenge_page`, so a `/clearance`\ncaller who only wanted the page need not fetch it again. On `/clearance/from-response` it\nis the `html` the caller sent. Absent otherwise."
         request_id:
           type: "string"
           description: "Same as the `X-Request-Id` header."

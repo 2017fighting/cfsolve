@@ -113,7 +113,7 @@ async fn main() -> Result<()> {
     let result = browser.clear(&managed, &options).await;
     check(
         "clear(managed) is NotChallenged",
-        expect_error(result, |error| matches!(error, Error::NotChallenged)),
+        expect_error(result, |error| matches!(error, Error::NotChallenged { .. })),
     );
     check(
         "clear_fetched(under-attack)",

@@ -156,11 +156,16 @@ async fn land(
     let status = document.status;
     let Some(challenge) = ChallengePage::parse(&document.html, &document.url)? else {
         if !status.is_success() {
-            bail!(Error::Blocked { status });
+            bail!(Error::Blocked {
+                status,
+                page: Box::new(document),
+            });
         }
         let widget = match expect {
             Expect::Widget(widget) => widget,
-            Expect::ChallengePage => bail!(Error::NotChallenged),
+            Expect::ChallengePage => bail!(Error::NotChallenged {
+                page: Box::new(document),
+            }),
             Expect::Either => None,
         };
         let embedding_page =

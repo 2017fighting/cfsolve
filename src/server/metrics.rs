@@ -398,7 +398,22 @@ fn reason_of(error: &Error) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PageDocument;
     use std::collections::BTreeMap;
+    use url::Url;
+    use wreq::StatusCode;
+
+    /// A page that answered 200 without a challenge, as the tests build one.
+    fn unchallenged() -> Error {
+        Error::NotChallenged {
+            page: Box::new(PageDocument::new(
+                Url::parse("https://example.com/").unwrap(),
+                StatusCode::OK,
+                String::new(),
+                None,
+            )),
+        }
+    }
 
     /// One parsed exposition line: a metric name, its labels, and its value.
     #[derive(Debug, PartialEq)]
@@ -838,7 +853,7 @@ mod tests {
             );
         }
         // A failure the policy does not retry has no label, and recording it changes nothing.
-        metrics.retry(&Error::NotChallenged);
+        metrics.retry(&unchallenged());
         let after = parse(&metrics.exposition(gauges(), None));
         assert_eq!(after, samples, "an unlabelled retry is not counted");
     }

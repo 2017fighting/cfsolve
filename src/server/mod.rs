@@ -351,6 +351,7 @@ impl ApiError {
 /// Whether every optional detail is absent, so `details` can be left out.
 fn details_is_empty(details: &crate::contract::ErrorDetails) -> bool {
     details.request_id.is_empty()
+        && details.page.is_none()
         && details.attempts.is_none()
         && details.stage.is_none()
         && details.upstream_status.is_none()
@@ -490,6 +491,28 @@ mod tests {
             assert!(json["error"]["retryable"].is_boolean());
             assert!(json["error"]["message"].is_string());
         }
+    }
+
+    /// A page is a detail like the rest: it alone keeps `details` in the body, and it arrives in
+    /// the `Page` shape the success responses use.
+    #[tokio::test]
+    async fn a_page_alone_keeps_details_in_the_body() {
+        let mut api = ApiError::new(
+            422,
+            ErrorCode::NotAChallengePage,
+            "the page answered without a challenge page",
+        );
+        api.details.page = Some(crate::contract::Page {
+            url: "https://example.com/".into(),
+            status: 200,
+            html: "<p>home</p>".into(),
+            truncated: false,
+            html_bytes: None,
+        });
+        let (status, json) = body_json(api.into_response()).await;
+        assert_eq!(status.as_u16(), 422);
+        assert_eq!(json["error"]["details"]["page"]["html"], "<p>home</p>");
+        assert_eq!(json["error"]["details"]["page"]["status"], 200);
     }
 
     /// The token's three states: unset admits everyone, set demands it, and `/health` and
