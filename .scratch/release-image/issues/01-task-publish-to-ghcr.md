@@ -14,7 +14,23 @@ map 的 *Out of scope*）。用户 2026-12-02 重开这条线：**每次推送 t
 
 <!-- 解决后追加：workflow 路径、首次发版的实际耗时与结果 -->
 
-### 决定（用户，2026-12-02，grill 两轮）
+### 首次发版实测（agent，2026-12-02）
+
+第一次推 `v0.1.0`，workflow 的前 6 步（版本校验、metadata-action、buildx、GHCR 登录）全过，**死在 `cargo build` 的 config 上**：
+
+```
+error: source `mirror` defines source registry `crates-io`, but that source is already defined by `crates-io`
+```
+
+根因不在 workflow，在 **Dockerfile 的一个潜在缺陷**：它无条件写 `[source.mirror]` + `replace-with`，
+只有当镜像地址 ≠ crates.io 时才合法。默认的 rsproxy 能工作只是因为它地址不同；
+`--build-arg CARGO_REGISTRY_MIRROR=sparse+https://index.crates.io/`（`docs/deploy.md` 一直写着的
+「境外用它换上游」）**从没被实测过**，而 GitHub runner 恰好需要它。
+
+修法：Dockerfile 里 `case` 判断，地址含 `index.crates.io` 时只写 `[net]`，其它地址才写替换段。
+验证方式是把 Dockerfile 里那段 `RUN` 的 shell **原样**放进 `rust:1.98.0-bookworm` 跑，两种地址写出的
+config 都 `cargo metadata` exit 0。两次失败的探针（`--target builder` 要跑完编译；`sed`/`awk` 拼临时
+Dockerfile）都不影响结论，但记下来：验证 Dockerfile 的某一步，直接在基础镜像里跑那一步的 shell 最省。
 
 | 决策 | 取值 | 理由 |
 | --- | --- | --- |

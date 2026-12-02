@@ -50,8 +50,17 @@ RUN apt-get update \
       cmake \
  && rm -rf /var/lib/apt/lists/*
 
-RUN printf '[source.crates-io]\nreplace-with = "mirror"\n\n[source.mirror]\nregistry = "%s"\n\n[net]\nretry = 5\n' \
-      "${CARGO_REGISTRY_MIRROR}" > "${CARGO_HOME}/config.toml"
+# The source replacement is only written when the mirror is NOT crates.io itself: cargo refuses
+# two sources that resolve to the same registry ("source `mirror` defines source registry
+# `crates-io`, but that source is already defined by `crates-io`", exit 101). Found by the first
+# release build (2026-12-02), which passed the upstream index from the GitHub runner.
+RUN set -eu; \
+    printf '[net]\nretry = 5\n' > "${CARGO_HOME}/config.toml"; \
+    case "${CARGO_REGISTRY_MIRROR}" in \
+      *index.crates.io*) ;; \
+      *) printf '\n[source.crates-io]\nreplace-with = "mirror"\n\n[source.mirror]\nregistry = "%s"\n' \
+             "${CARGO_REGISTRY_MIRROR}" >> "${CARGO_HOME}/config.toml" ;; \
+    esac
 
 WORKDIR /app
 
