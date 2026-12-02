@@ -31,7 +31,8 @@ docs/
 LICENSE
 GLOSSARY.md
 
-# CI configuration is not an input to the build (CI deliberately has no docker job: ticket 05 §5).
+# CI configuration is not an input to the build (release.yml builds this Dockerfile from a
+# tag; the workflow itself is not needed inside the context).
 .github/
 rustfmt.toml
 

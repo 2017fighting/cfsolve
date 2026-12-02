@@ -191,6 +191,7 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
 - **从零采集新的浏览器 profile**：本图只移植现成的 chrome profile（03）。
 - **`sessions.*` 与服务端 cookie jar**：服务无状态（决定见 `docs/adr/0002`）。
 - **推送镜像到 harbor / CI 加 docker job**：上线运维。Dockerfile 放仓库根，镜像名与 tag 由部署方定。
+  （2026-12-02 另开 effort 处理了「推 `v*` tag → GHCR」这一半，见 `.scratch/release-image/`；harbor 仍不在范围内。）
 - **profile 过期后的重新采集**：人工开浏览器跑 `capture-proxy`。用户在 `~/work/cloudflare_turnstile_solver`
   已有可复现的采集管线（`scripts/profile-capture.sh`，157 s；外部浏览器路线见其 `docs/analysis/capture-runbook.md`），
   是另一个 effort。本图只负责把 `Unsupported` 变成可观测信号（07b）。

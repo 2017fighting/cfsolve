@@ -1,0 +1,32 @@
+# 发布镜像到 GHCR：推送 `v*` tag 时构建 `cfsolve-server` 并推到 ghcr.io
+
+Type: task
+Status: claimed
+Blocked by:
+
+## Question
+
+上一个 effort（`.scratch/cfsolve-server/`）把「CI 加 docker job / 推镜像」划在范围外（ticket 05 §5、
+map 的 *Out of scope*）。用户 2026-12-02 重开这条线：**每次推送 tag 时，用仓库根的 `Dockerfile`
+构建镜像并发布到 GHCR**。要确定的是触发条件、镜像名与 tag 规则、平台、缓存、门禁与凭证。
+
+## Answer
+
+<!-- 解决后追加：workflow 路径、首次发版的实际耗时与结果 -->
+
+### 决定（用户，2026-12-02，grill 两轮）
+
+| 决策 | 取值 | 理由 |
+| --- | --- | --- |
+| 触发 | 仅 `push` 到 `v*` tag。master / PR 不触发，现有 `ci.yml` 不改 | tag = 发版，一个 tag 对应一个镜像；低频事件 |
+| 镜像名 | `ghcr.io/2017fighting/cfsolve-server` | 与二进制名、`Dockerfile` 注释、`docs/deployment.md` 示例一致；仓库里还有 CLI `cfsolve`、`capture-proxy`，短名会把「仓库」与「镜像」绑死 |
+| 镜像 tag | `v1.2.3` → `1.2.3` + `latest`；预发布 `v0.1.0-rc.1` → `0.1.0-rc.1`，**不打 `latest`** | docker/metadata-action 的 semver 规则 + `flavor: latest=auto`。读了 `src/meta.ts` 的 `procSemver`：`latest` 的判据是**「不是预发布版」**（`semver.prerelease()` 为空），不是「最高版本」；tag 是人工发版动作，这个语义够用 |
+| 版本校验 | tag 去 `v` 必须与 `Cargo.toml` 的 `version` **逐字相等**，否则 fail | 一个版本号来源；`GET /` 自报的 version 与镜像 tag 永远一致。**它也是畸形 tag 的唯一闸门**：`node-semver` 宽松地接受 `vv0.1.0` 与 `v0.1.0-`（实测产出 `0.1.0` / `0.1.0--`），`v1.2` 这种 metadata-action 只发 warning 不出 tag、`build-push-action` 仍会推一个无 tag 的镜像——三种都过不了「逐字等于 Cargo version」 |
+| tag 格式 | 接受 `vX.Y.Z` 与预发布 `vX.Y.Z-rc.N`；其它一律 fail | 现在就能出 rc，不用改 workflow |
+| 平台 | `linux/amd64` | runner 原生；arm64 要 QEMU 编 BoringSSL + bindgen（预计 20–40 分钟），以后要加改 `platforms` 一行 |
+| crates 源 | `build-args: CARGO_REGISTRY_MIRROR=sparse+https://index.crates.io/` | GitHub 托管 runner 在境外，按 `docs/deploy.md` «Build» 对境外构建的要求覆盖 Dockerfile 的 rsproxy 默认；Dockerfile 的同名 `ARG` 就是为此留的（agent 补，2026-12-02） |
+| 缓存 | `type=gha,mode=max` | 省掉 apt / 基础镜像层；Dockerfile 的 cache mount（`/app/target`）**不**被 gha 后端保存，每个 tag 仍重编依赖 |
+| 预检 | **不**跑测试，直接构建 | 打 tag 前 master 的 CI 应当已经绿；省一半时间 |
+| 冒烟 | **不**起容器，`push: true` 直接推 | 同上；发版后按 `docs/deployment.md` «发版前冒烟» 手跑 |
+| provenance | 默认生成（SLSA attestation） | `build-push-action` 默认；`docker pull` 不受影响 |
+| 凭证 | `GITHUB_TOKEN` + `permissions: packages: write, contents: read` | 不建 PAT；仓库是 public，首次推送后 package 继承公开可见性 |

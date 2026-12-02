@@ -14,6 +14,19 @@
 
 ## 镜像
 
+正式镜像由 GitHub Actions 在推送 `v*` tag 时构建并发布到 GHCR（`.github/workflows/release.yml`）：
+
+```sh
+docker pull ghcr.io/2017fighting/cfsolve-server:0.1.0      # 与 git tag v0.1.0 对应
+docker pull ghcr.io/2017fighting/cfsolve-server:latest    # 最近一次正式版（预发布版不打 latest）
+```
+
+只发布 `linux/amd64`。发版流程：把 `Cargo.toml` 的 `version` 改成目标版本（`Cargo.lock` 同步），
+提交到 master，然后 `git tag v<version> && git push origin v<version>`——tag 必须与 `Cargo.toml`
+的版本**逐字相等**，否则 workflow 直接失败，不出镜像。
+
+也可以本地构建：
+
 ```sh
 docker build -t cfsolve-server:0.1.0 .
 ```

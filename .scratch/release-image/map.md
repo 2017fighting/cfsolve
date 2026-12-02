@@ -1,0 +1,45 @@
+# Map — 推送 tag 时发布 cfsolve-server 镜像到 GHCR
+
+## Destination
+
+推送 `v*` tag 时，GitHub Actions 用仓库根的 `Dockerfile` 构建 `cfsolve-server` 镜像并推到
+`ghcr.io/2017fighting/cfsolve-server`，镜像 tag 由 git tag 推出（去 `v`、`latest` 自动），
+且 tag 必须等于 `Cargo.toml` 的版本。调用方按 `docs/deployment.md` 直接 `docker pull`，
+不必本地做 6 分钟的冷构建。
+
+这条线是上一个 effort（`.scratch/cfsolve-server/`）刻意留在范围外的「上线运维」部分，
+2026-12-02 由用户重开。终点是「tag 一推、镜像就在 GHCR 上」，不含 Helm / compose、
+不含 harbor。
+
+## Notes
+
+- 构建的依据全在 `Dockerfile` 与 `docs/deploy.md`（体积分层、冷构建 381 s、cache mount 的作用）。
+- 发版后的冒烟步骤在 `docs/deployment.md` «发版前冒烟»，是**人工**步骤，workflow 不做。
+- `Dockerfile.centos7` 是裸机构建器，不是发布物，不进这条线。
+
+**charting 时已锁定的约束（不必再讨论）**
+
+| 决策 | 取值 |
+| --- | --- |
+| 触发 | 仅 `v*` tag；master / PR 不触发 |
+| 镜像名 | `ghcr.io/2017fighting/cfsolve-server` |
+| tag 规则 | 去 `v`；非预发布版打 `latest`，预发布不打（metadata-action `latest=auto` 的实际语义） |
+| 版本校验 | tag 去 `v` == `Cargo.toml` version，逐字 |
+| 平台 | `linux/amd64` |
+| crates 源 | 上游 crates.io（`build-args` 覆盖 Dockerfile 的 rsproxy 默认，runner 在境外） |
+| 缓存 | `type=gha,mode=max` |
+| 门禁 | 不跑测试、不冒烟，直接构建并推 |
+| 凭证 | `GITHUB_TOKEN`，`packages: write` |
+
+## Decisions so far
+
+- [发布镜像到 GHCR](issues/01-task-publish-to-ghcr.md): grill 两轮定了上表；`cargo build` 的
+  cache mount 不进 GHA 缓存，所以每个 tag 都是「重编依赖」级别的构建，这是接受的代价。
+  workflow：`.github/workflows/release.yml`。
+
+## Out of scope
+
+- **arm64**：QEMU 下编 BoringSSL 太慢；要用免费的 arm64 原生 runner 分 job 跑，是另一张票。
+- **master 每次推送都出 `:edge`**：CI 时间翻倍，暂不需要。
+- **推 harbor（`harbor.16view.com.cn`）**：部署方自己决定，`anyget` remote 仍在。
+- **Helm chart / compose**：`docs/deployment.md` 的 `docker run` 与 k8s 片段已够用。

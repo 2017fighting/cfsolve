@@ -1,0 +1,82 @@
+name: Release image
+
+# Pushes a `v*` tag -> build Dockerfile -> ghcr.io/2017fighting/cfsolve-server:<version>.
+# Decisions and rationale: .scratch/release-image/map.md. Smoke after publishing is a manual
+# step (docs/deployment.md "发版前冒烟"); this workflow only builds and pushes.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# GITHUB_TOKEN is enough: the package inherits the repository's visibility on first push.
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and push
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # One source of truth for the version: the git tag (minus `v`) must equal Cargo.toml's
+      # `version`, character for character. Keeps `GET /`'s self-reported version, the image
+      # tag and the release in step; `v0.1.0-rc.1` passes when Cargo.toml says `0.1.0-rc.1`.
+      - name: Check tag matches Cargo.toml version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [[ -z "$cargo_version" ]]; then
+            echo "::error::Cargo.toml has no \`version = \"...\"\` line"
+            exit 1
+          fi
+          if [[ "$tag" != "$cargo_version" ]]; then
+            echo "::error::tag v${tag} does not match Cargo.toml version ${cargo_version}; bump Cargo.toml (and Cargo.lock) or move the tag"
+            exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Images and tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/cfsolve-server
+          # `v1.2.3` -> 1.2.3 + latest; `v0.1.0-rc.1` -> 0.1.0-rc.1 and NOT latest.
+          flavor: latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # cache mount (`/app/target`) is not preserved by the gha backend, so every tag still
+      # recompiles the dependency tree; this only saves the apt / base-image layers.
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # GitHub-hosted runners are outside mainland China: use the upstream crates.io index
+          # instead of the rsproxy default (docs/deploy.md "Build"; the Dockerfile ARG of the
+          # same name exists for exactly this).
+          build-args: CARGO_REGISTRY_MIRROR=sparse+https://index.crates.io/
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
