@@ -36,6 +36,10 @@
 - [发布镜像到 GHCR](issues/01-task-publish-to-ghcr.md): grill 两轮定了上表；`cargo build` 的
   cache mount 不进 GHA 缓存，所以每个 tag 都是「重编依赖」级别的构建，这是接受的代价。
   workflow：`.github/workflows/release.yml`。
+  **已发 `v0.1.0`**（2026-12-02，run `46799197663`，~17 分钟）：`ghcr.io/2017fighting/cfsolve-server:0.1.0`
+  = `:latest` = `sha256:85686829…`，匿名可拉；发版后人工冒烟六组全过，含真实解盾一次通过。
+  首跑挖出 Dockerfile 的一个潜伏缺陷——`CARGO_REGISTRY_MIRROR` 指向上游时 cargo 拒绝重复定义
+  `crates-io` source，已修（`4e862f5`）。**本图已到终点。**
 
 ## Out of scope
 

@@ -1,7 +1,7 @@
 # 发布镜像到 GHCR：推送 `v*` tag 时构建 `cfsolve-server` 并推到 ghcr.io
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by:
 
 ## Question
@@ -13,6 +13,27 @@ map 的 *Out of scope*）。用户 2026-12-02 重开这条线：**每次推送 t
 ## Answer
 
 <!-- 解决后追加：workflow 路径、首次发版的实际耗时与结果 -->
+
+### 结果（agent，2026-12-02）
+
+**`v0.1.0` 已发布**：`ghcr.io/2017fighting/cfsolve-server:0.1.0` 与 `:latest` 同指
+`sha256:856868291c31…`，匿名可拉（public），manifest list = `linux/amd64` 本体 + 一个 `unknown/unknown`
+（provenance attestation）。首次成功 run `46799197663`，从触发到完成 **约 17 分钟**（4 vCPU runner，
+含拉 2.2 GB 的 `rust:1.98.0-bookworm`）。
+
+**发版后冒烟（人工，按 `docs/deployment.md`，镜像 `156 540 287` B = 149.3 MiB）全过**：
+
+| 组 | 结果 |
+| --- | --- |
+| 1 存活/就绪/发现 | `/health` 200、`/ready` 200 `profiles_loaded=3`、`GET /` 报 **`version: "0.1.0"`**（与镜像 tag 一致——版本校验要保证的正是这个）、无 token 401 |
+| 2 代理诚实 | `ftp://` → 400 `invalid_proxy`；`http://127.0.0.1:1` → **502**（不是 200，代理没被跳过） |
+| 3 输入校验 | `missing_set_cookies` / `unknown_profile` / `debug` 未配目录 → `invalid_request` |
+| 5 指标 | `text/plain; version=0.0.4`，9 个 TYPE 全在 |
+| 6 真实解盾 | `direct` + `chrome-158-windows` **一次通过** 200，token 827 B，`upstream_build_info{build="b9d4778be3d9"}` 有真值 |
+
+**顺带的事实**：master 的 `ci.yml` 首次真实运行也绿了（`46798441228`），与本地在钉死的 1.98.0 上
+跑的 clippy + 360 测试一致。注意本机 `RUSTUP_TOOLCHAIN=1.100.0` 环境变量会**覆盖** `rust-toolchain.toml`，
+本地验证 CI 前必须 `unset` 它，否则测的是错的工具链。
 
 ### 首次发版实测（agent，2026-12-02）
 
