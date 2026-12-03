@@ -65,6 +65,12 @@
     cfsolve-python v0.1.3 那份；`chrome-158-windows` 2026-12-03 用真实 Windows Chrome 158 经 WSL
     `capture-proxy` + bsk 重采（5 个会话）。踩到的坑：服务只在**启动时**读 profile，改了文件不重启就是
     在测旧档（详见 `research/03d` §3）。这几份 profile 已进 master，但**镜像里的还是旧的**，要用得发下一版。
+  - **已发 `v0.2.1`**（2026-12-03，tag 指 `2aa08a2`，run `47101309397`，7m25s）：
+    `ghcr.io/2017fighting/cfsolve-server:0.2.1` = `:latest` = `sha256:849baa64…`，匿名可拉。
+    镜像里烧的就是这两份新档（容器内 `/app/profiles` 核过：149 是 `inner_width 1280`，158 是
+    `hardwareConcurrency 12`，都带 `request_lead_ms`）。发版后冒烟**不挂 volume、用镜像自带的 profile**：
+    三个 profile 各 3/3 出 token（158 两次 816、一次 794 字符），`/health` ok、`/metrics` 9 个 `# TYPE`、
+    代理诚实两条照旧。真实 429 链仍未验，见 `research/03d` §5。
 
 ## Out of scope
 
