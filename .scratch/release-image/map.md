@@ -58,6 +58,10 @@
     `127.0.0.1:18080` 的 **0.1.0 也是同样失败** → 不是本次同步的回归。`/` 的 `cf_build` 已从
     03b 记录的 `b9d4778be3d9` 变成 **`ea9f21c91213`**：CF 又换了构建，要新的一次
     「对最新 build 的修复」（上游 `74cab94` 之后就这一件事），另开 effort，不在本图。
+  - 逐 profile 补测（`research/03d`）：同一份 profile 目录、`cf_build ea9f21c91213` 下，
+    `safari-26-ios` 在 0.2.0 上 **5/5 过**，两份 Chrome profile **0/5 与 0/3 全拒**；同一时刻旧代码 0.1.0
+    连 safari 也 4/4 拒。⇒ `74cab94` 对当前构建是真修复，剩下的是**两份 Chrome profile 的 `answers.json`
+    还停在 11-30 构建**，要重采。
 
 ## Out of scope
 
