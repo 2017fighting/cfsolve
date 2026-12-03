@@ -72,7 +72,7 @@ files, not a submodule).
 
 ```sh
 # Production image (ARG BIN defaults to cfsolve-server)
-docker build -t cfsolve-server:0.1.0 .
+docker build -t cfsolve-server:0.2.0 .
 
 # Override the registry mirror (default: rsproxy, sparse). Use the upstream index outside
 # mainland China:

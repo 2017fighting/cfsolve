@@ -25,8 +25,8 @@ curl -s $SVC/ | jq .
 
 ```json
 {
-  "version": "0.1.0",
-  "cfsolve_version": "0.1.0",
+  "version": "0.2.0",
+  "cfsolve_version": "0.2.0",
   "cf_build": "b9d4778be3d9",
   "profiles": [
     {"name": "chrome-158-windows", "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) … Chrome/158.0.0.0 Safari/537.36", "platform": "windows"},

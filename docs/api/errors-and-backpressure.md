@@ -289,8 +289,8 @@ CF 的挑战流程里，重跑无害；它之后紧接着就是替调用方 `POS
 
 | 字段 | 值 | 语义 |
 | --- | --- | --- |
-| `version` | `CARGO_PKG_VERSION`，今天 `0.1.0` | **服务本体的构建版本**。行为（码表、队列语义）可能随它变 |
-| `cfsolve_version` | 库版本，今天 `0.1.0` | **解盾库的版本**。今天与 `version` 相等，因为 server 是同 crate 的一个 bin（`Cargo.toml` 无独立包）；仍然分两个字段报，将来拆包时契约不用改 |
+| `version` | `CARGO_PKG_VERSION`，今天 `0.2.0` | **服务本体的构建版本**。行为（码表、队列语义）可能随它变 |
+| `cfsolve_version` | 库版本，今天 `0.2.0` | **解盾库的版本**。今天与 `version` 相等，因为 server 是同 crate 的一个 bin（`Cargo.toml` 无独立包）；仍然分两个字段报，将来拆包时契约不用改 |
 | `cf_build` | 例如 `"b9d4778be3d9"`，或 `null` | **本副本最近一次观测到的 api.js build**（`src/session/initial.rs:181` 那行进度文案里的值，来源 `src/embedding_page/extra_params.rs:104`）。`null` = 本副本自启动以来还没跑过任何走到 loader 的 solve。**不是**全局值：不要拿两个副本的 `cf_build` 做比较来判定版本 |
 
 规则：
