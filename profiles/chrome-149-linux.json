@@ -260,8 +260,10 @@
     },
     "navigation": {
       "request": 0,
-      "response": 0.9
+      "response": 0.9,
+      "load_ms": 5
     },
+    "request_lead_ms": 2,
     "sizes_exposed": false
   },
   "second": {

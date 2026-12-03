@@ -40,6 +40,15 @@
   = `:latest` = `sha256:85686829…`，匿名可拉；发版后人工冒烟六组全过，含真实解盾一次通过。
   首跑挖出 Dockerfile 的一个潜伏缺陷——`CARGO_REGISTRY_MIRROR` 指向上游时 cargo 拒绝重复定义
   `crates-io` source，已修（`4e862f5`）。**本图已到终点。**
+- **同步上游 `74cab94 fix for new build`**（2026-12-03）：上游在 12-02 又推了一版对当前 CF 构建的修复，
+  fork 的 23 个提交已 rebase 到它之上（`git pull --rebase upstream master`），`--force-with-lease` 推
+  origin（旧 tip `c1f3cc2`）；`anyget`（harbor）按用户决定不动。
+  - rebase 后 CI 红：`74cab94` 把 profile 的 `resource_timing` schema 收紧了（`navigation.load_ms`、
+    `request_lead_ms` 必填），两个 Chrome profile 缺字段 → 13 个测试红（run `47028646665`）。
+    补齐取值与实测在 `.scratch/cfsolve-server/research/03c-resource-timing-after-upstream-sync.md`。
+  - 历史被重写带来的两处残留一并清理：tag `v0.1.0`（指向旧线 `4e862f5`）与旧线孪生分支
+    `feat/no-shield-page`。`v0.1.0` 的 GHCR 镜像本身不动。
+  - CI 绿后按新 master 打 **`v0.2.0`**（`Cargo.toml` 同步 bump，release workflow 逐字校验）。
 
 ## Out of scope
 
