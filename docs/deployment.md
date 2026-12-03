@@ -17,7 +17,7 @@
 正式镜像由 GitHub Actions 在推送 `v*` tag 时构建并发布到 GHCR（`.github/workflows/release.yml`）：
 
 ```sh
-docker pull ghcr.io/2017fighting/cfsolve-server:0.2.0      # 与 git tag v0.2.0 对应
+docker pull ghcr.io/2017fighting/cfsolve-server:0.2.1      # 与 git tag v0.2.1 对应
 docker pull ghcr.io/2017fighting/cfsolve-server:latest    # 最近一次正式版（预发布版不打 latest）
 ```
 
@@ -28,7 +28,7 @@ docker pull ghcr.io/2017fighting/cfsolve-server:latest    # 最近一次正式�
 也可以本地构建：
 
 ```sh
-docker build -t cfsolve-server:0.2.0 .
+docker build -t cfsolve-server:0.2.1 .
 ```
 
 - 两阶段构建，运行阶段 `debian:bookworm-slim`，镜像 **149.5 MiB**。
@@ -124,7 +124,7 @@ curl -s localhost:8080/health                          # {"status":"ok"}；/read
 docker run -d --name cfsolve \
   -p 8080:8080 \
   -e CFSOLVE_SERVER_TOKEN="$(openssl rand -hex 24)" \
-  cfsolve-server:0.2.0
+  cfsolve-server:0.2.1
 ```
 
 起来后：
@@ -218,7 +218,7 @@ docker run -d --name cfsolve \
   --memory 2g --memory-swap 2g --cpus 4 \
   --security-opt no-new-privileges --cap-drop ALL \
   -e CFSOLVE_SERVER_TOKEN=… \
-  cfsolve-server:0.2.0
+  cfsolve-server:0.2.1
 ```
 
 镜像以 uid 10001 运行，根文件系统只读，唯一可写路径是 `/data`（只在开调试产物时用）。
