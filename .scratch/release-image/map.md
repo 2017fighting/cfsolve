@@ -60,8 +60,11 @@
     「对最新 build 的修复」（上游 `74cab94` 之后就这一件事），另开 effort，不在本图。
   - 逐 profile 补测（`research/03d`）：同一份 profile 目录、`cf_build ea9f21c91213` 下，
     `safari-26-ios` 在 0.2.0 上 **5/5 过**，两份 Chrome profile **0/5 与 0/3 全拒**；同一时刻旧代码 0.1.0
-    连 safari 也 4/4 拒。⇒ `74cab94` 对当前构建是真修复，剩下的是**两份 Chrome profile 的 `answers.json`
-    还停在 11-30 构建**，要重采。
+    连 safari 也 4/4 拒。⇒ `74cab94` 对当前构建是真修复，剩下的是两份 Chrome profile 本身。
+  - **两份 Chrome profile 已重建，0.2.0 上新容器上 5/5 / 3/3 / 2/2 全过**：`chrome-149-linux` 整份换成
+    cfsolve-python v0.1.3 那份；`chrome-158-windows` 2026-12-03 用真实 Windows Chrome 158 经 WSL
+    `capture-proxy` + bsk 重采（5 个会话）。踩到的坑：服务只在**启动时**读 profile，改了文件不重启就是
+    在测旧档（详见 `research/03d` §3）。这几份 profile 已进 master，但**镜像里的还是旧的**，要用得发下一版。
 
 ## Out of scope
 

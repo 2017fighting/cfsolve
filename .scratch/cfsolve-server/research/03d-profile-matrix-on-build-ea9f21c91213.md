@@ -1,56 +1,67 @@
-# 03d — 三个 profile 对当前构建 `ea9f21c91213` 的逐 profile 实测（2026-12-03）
+# 03d — 两份 Chrome profile 对当前构建 `ea9f21c91213` 的重建与实测（2026-12-03）
 
-票：无（回答「两个 Chrome profile 还能不能过 Turnstile」）。承 03c 与 `release-image` 的 v0.2.0 冒烟。
+承 03c。回答「两个 Chrome profile 还能不能过 Turnstile」，以及重采一次要怎么做。
 
 ## 结论
 
-**`chrome-158-windows` 与 `chrome-149-linux` 现在都过不了**；上游自带的 `safari-26-ios` 能过。
-同一批 profile 目录、几乎同一时刻，**旧代码 0.1.0 连 safari 也过不了**，说明上游 `74cab94` 对当前构建是真修复，
-而我们移植的两份 Chrome profile 是新的短板。
+| profile | 来源 | 结果 |
+| --- | --- | --- |
+| `chrome-149-linux` | 从 `~/clone/cfsolve-python` v0.1.3（commit `6855524`）整份导入 | **5/5 过**（另 3/3 复验） |
+| `chrome-158-windows` | 2026-12-03 从用户的**真实 Windows Chrome 158** 重采 | **5/5 过** |
+| `safari-26-ios` | 上游自带，未动 | 2/2 过（对照） |
 
-## 环境
+三份都在同一个 `ghcr.io/2017fighting/cfsolve-server:0.2.0` 容器、同一页、同一出口下跑。
 
-| 项 | 值 |
+## 1. `chrome-149-linux`：整份换血
+
+旧那份是坏的：Linux 桌面 UA 却配 `inner 375×553`、`dpr 2`、`touch true`（iPhone 的形状）、
+`worker_fetch_rejected: true`、`hardwareConcurrency: 4`。换成 cfsolve-python 那份（`1280×720`、`dpr 1`、
+`touch false`、`hc 12`、有 `connection` 事实），只为新 schema 补 `navigation.load_ms: 5` /
+`request_lead_ms: 2`（取值依据见 03c），`answers.json` 一并换。
+
+## 2. `chrome-158-windows`：真采一次
+
+装置（沿用 `~/work/cloudflare_turnstile_solver/docs/analysis/capture-runbook.md`，差别只在点击者）：
+
+| 环节 | 做法 |
 | --- | --- |
-| 日期 | 2026-12-03 17:45–18:05 CST |
-| `cf_build` | **`ea9f21c91213`**（两台服务器的 `/` 都这么报；11-30 记录是 `b9d4778be3d9`） |
-| 新代码 | 镜像 `ghcr.io/2017fighting/cfsolve-server:0.2.0`（= tag `v0.2.0` = `3110fdd`，含 `74cab94`），容器映射 `127.0.0.1:18099` |
-| 旧代码 | 主机上的 `./target/release/cfsolve-server`（pid 955728，二进制 mtime **2026-11-30 17:06**，`74cab94` 之前），监听 `127.0.0.1:18080` |
-| 关键控制 | 旧代码那台的 `PROFILES_DIR=/root/clone/cfsolve/profiles`——**与仓库同一份 profile 文件**，所以两台之间唯一的变量是二进制 |
-| 页面 | `https://debug.challenges.cloudflare.com/` 的**真实响应 body**（`page_source: html`，138,483 B），sitekey 从页面现取 |
-| 代理 | `direct`。出口未变（HKG colo） |
-| 每格次数 | 5 次上下（下表合并了此前 `blank` 模式的同向结果） |
+| 代理 | WSL 里 `capture-proxy --fingerprint profiles/chrome-149-linux.json --site https://debug.challenges.cloudflare.com/ --listen 0.0.0.0:8888 --ca-dir <旧 CA，复用已装的信任> --out /tmp/cfsolve-capture-158` |
+| Windows 侧 | 用户把系统代理指向该 8888；**不用**改 Chrome 启动参数 |
+| 驱动 | `bsk open https://debug.challenges.cloudflare.com/ --browser anyget` → widget 自己走完，**无需点击**，页面出 `alert "成功！"`；切浅色主题后又 reload 了 3 次 |
+| 采样 | 5 个会话全部 `complete: true`，每个 `posts=2 payloads=2`；代理日志 `rewrote the modulus` ×5 |
+| 建档 | `fill_profile <base> /tmp/cfsolve-capture-158`（中位数取自 4–5 个会话；UA 与 client hints 取自 `traffic.json`）→ `build_profile sessions/session-0002/capture.json` 出 `answers.json` |
 
-## 结果
+`base` 用**换过 `transport.platform: windows` 的 `chrome-149-linux` 档**，不是旧的 158 档：旧 158 档的
+`second.facts` 是 03 移植时从 safari 抄来的（`worker_fetch_rejected: true`、`hc 4`、**没有 `connection` 事实**、
+`image.effective_type: ""`），而 `fill_profile` **只覆盖** headers/orders、durations、startup/pending、
+benchmark_worker、media、intervals、timeline —— 这些事实会原样留下来。新档里它们是 Chrome 该有的样子
+（`wfr false`、`hc 12`、`connection {1.5, 4g, 100, false}`、`effective_type 4g`）。
 
-| 代码 | profile | 结果 |
-| --- | --- | --- |
-| 0.2.0（含 `74cab94`） | `safari-26-ios` | **200 + token，5/5**（token 794 字符，两次不相同） |
-| 0.2.0 | `chrome-158-windows` | `502 cloudflare_rejected`，`stage: interaction`，**5/5** |
-| 0.2.0 | `chrome-149-linux` | `502 cloudflare_rejected` **3/3**，另 1 次 `upstream_unreachable`（网络抖动，非判定失败） |
-| 0.1.0（`74cab94` 之前） | `safari-26-ios` | `502 cloudflare_rejected`，`stage: interaction`，**4/4** |
-| 0.1.0 | `chrome-158-windows`（默认） | `502 cloudflare_rejected`，2/2 |
+新 `answers.json`：`reference 4909f9e650d082e7`（与内置参考一致）、23 probes、5 navigator、34 globals，
+**23 个 probe 全部与旧文件不同**（旧的是 HAR 移植的产物）。
 
-`page_source` 的三种取值不影响上面的结论：`blank` 与 `html` 对 Chrome 都是同一种拒绝。
+## 3. 踩过的坑（重要）
 
-## 机制线索（debug 产物）
+**`cfsolve-server` 在启动时读 `PROFILES_DIR`，之后不再重读。** 我在同一个容器里改 profile 文件然后复跑，
+连续 5 次 `cloudflare_rejected`，一度以为重采无效——那 5 次全部测的是**旧的内存档**。
+换新容器后同一份文件 5/5 过。复验 profile 改动的唯一正确姿势：**重建/重启服务**（镜像里 profile 是烧进去的，
+所以用 `-v <repo>/profiles:/app/profiles:ro` 挂进去，然后每次改完 `docker rm -f` 重启）。
 
-用 `debug: true` + `DEBUG_ARTIFACTS_DIR` 各留一份（`/tmp/cfsolve-art/<request_id>/`）：
+## 4. 复跑方法
 
-| 产物 | Chrome 158（失败） | Safari（成功） |
-| --- | --- | --- |
-| `third-*`（第三轮） | **有**（`interaction-plan/measurement`、`third-payload`、`third-response` 全在） | **没有** |
-| `second-response.decoded.txt` | 207,652 B | 6,292 B |
-| `second-response.bin` | 276,872 B | 8,392 B |
+```sh
+docker run -d --name cfsolve-smoke -p 127.0.0.1:18099:8080 \
+  -v /root/clone/cfsolve/profiles:/app/profiles:ro \
+  ghcr.io/2017fighting/cfsolve-server:0.2.0          # 每改一次 profile 就重建容器
 
-即：Safari 的第二轮就换到了 token，Chrome 的答案把 CF 引到了**第三轮**，然后被 `interaction` 阶段拒掉。
-这与「`answers.json` 是 11-30 老构建（`b9d4778be3d9`）的探针结果」一致——`74cab94` 同时也更新了
-`profiles/safari-26-ios/answers.json` 与 `challenge-page-answers.json`（`3d2f67e` 那次改了 1,865 + 2,020 行）。
+# 判据：每个 profile ≥5 次 200 + token
+for p in chrome-158-windows chrome-149-linux safari-26-ios; do ...; done
+```
 
-## 下一步（尚未做）
+`page_source: html`（真实页面 body）+ `proxy: direct`，sitekey 从
+`https://debug.challenges.cloudflare.com/` 现取。
 
-1. 用当前构建重采两份 Chrome profile 的 `answers.json`（仓库侧 `capture-*` / `examples/build_profile.rs`、
-   `examples/fill_profile.rs`；用户在 `~/work/cloudflare_turnstile_solver` 有可复现管线）。这是主线。
-2. 顺带复查 03c 里留的那条：`navigation` 的 `{ request: 0, response: 0.9 }` 对 Chrome 的形状可疑，
-   重采时一并按实测校正。
-3. 重采后按本文的表复跑，判据：两份 Chrome profile 各 ≥5 次 200。
+## 5. 未验证
+
+`chrome-158-windows` 的 `challenge_page_answers` 现在指向它自己的 `answers.json`（与 149 同构）。
+本页没有 challenge page，所以真实 429 链（`shield.lionairthai.com/shield/verify`）仍需另跑一遍才算闭环。
