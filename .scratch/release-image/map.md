@@ -49,6 +49,15 @@
   - 历史被重写带来的两处残留一并清理：tag `v0.1.0`（指向旧线 `4e862f5`）与旧线孪生分支
     `feat/no-shield-page`。`v0.1.0` 的 GHCR 镜像本身不动。
   - CI 绿后按新 master 打 **`v0.2.0`**（`Cargo.toml` 同步 bump，release workflow 逐字校验）。
+    **已发**（run `47073184615`，9m15s）：`ghcr.io/2017fighting/cfsolve-server:0.2.0` = `:latest`
+    = `sha256:4fea17ae…`，匿名可拉。版本 bump 的 commit 是 `3110fdd`，tag 指在它上面。
+  - 冒烟（`docs/deployment.md` «发版前冒烟»，打的是 0.2.0 镜像）：`/` 报 `version 0.2.0`、
+    `/health` ok、`/metrics` 9 个 `# TYPE`、代理诚实两条（`400 invalid_proxy` /
+    `502 upstream_unreachable`）全过。**真解一次没过**：debug 页在 `blank` 与 `html` 两种
+    `page_source` 下都是 `cloudflare_rejected`（`stage: interaction`）；同一时刻部署在
+    `127.0.0.1:18080` 的 **0.1.0 也是同样失败** → 不是本次同步的回归。`/` 的 `cf_build` 已从
+    03b 记录的 `b9d4778be3d9` 变成 **`ea9f21c91213`**：CF 又换了构建，要新的一次
+    「对最新 build 的修复」（上游 `74cab94` 之后就这一件事），另开 effort，不在本图。
 
 ## Out of scope
 

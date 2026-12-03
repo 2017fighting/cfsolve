@@ -195,6 +195,7 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
 - **profile 过期后的重新采集**：人工开浏览器跑 `capture-proxy`。用户在 `~/work/cloudflare_turnstile_solver`
   已有可复现的采集管线（`scripts/profile-capture.sh`，157 s；外部浏览器路线见其 `docs/analysis/capture-runbook.md`），
   是另一个 effort。本图只负责把 `Unsupported` 变成可观测信号（07b）。
-- **同步上游 cfsolve**：上游作者已声明不再维护，本仓库即 fork。
+- **同步上游 cfsolve**：上游作者已声明不再维护，本仓库即 fork。（2026-12-02 又提交了
+  `74cab94 fix for new build`；同步这件事由 `.scratch/release-image/` 接手，仍然不在本图。）
 - **代发任意请求（`method`/`body`/`headers`）**：tokenfive 的 `send_py` 那种能力。cfsolve 的 `FetchedPage`
   没有 method/body 入口，且它把服务变成 open relay。POST 触发的挑战让调用方自己发、把页面交过来。
