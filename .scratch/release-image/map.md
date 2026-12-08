@@ -71,6 +71,15 @@
     `hardwareConcurrency 12`，都带 `request_lead_ms`）。发版后冒烟**不挂 volume、用镜像自带的 profile**：
     三个 profile 各 3/3 出 token（158 两次 816、一次 794 字符），`/health` ok、`/metrics` 9 个 `# TYPE`、
     代理诚实两条照旧。真实 429 链仍未验，见 `research/03d` §5。
+- **同步上游 `bf03ab6 fix for new build`**（2026-12-08）：参考从 `4909f9e650d082e7` 换到
+  `c9b17df3a4a35db1`（`reference.json` 重录 + `reference.rs` 134 行声明 + safari 两份 answers）。
+  实测当前构建是 `api.js build 8eb8d769d22a`，新参考适路（safari widget 出 token）。
+  - `chrome-149-linux`：cfsolve-python 的 answers 仍是旧参考（字段名与新参考 0 重合），不能整份放。
+    新加 `examples/migrate_answers.rs` 用求解器同一套 vocabulary 把名字迁到新参考，再用
+    `reference.rs` 的声明钉死 probe 2 漏掉的两个名字；设备事实未动。
+  - `chrome-158-windows`：2026-12-08 用真机 Chrome 158 经 `capture-proxy` + bsk 重采 3 会话，
+    `fill_profile` + `build_profile` 重建。两份 profile 的 widget 与挑战页各 1/1 过。
+  - 细节与复跑命令见 `research/03e`。镜像里的 profile 仍是旧的，要用得发下一版。
 
 ## Out of scope
 
