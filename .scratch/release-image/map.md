@@ -79,7 +79,14 @@
     `reference.rs` 的声明钉死 probe 2 漏掉的两个名字；设备事实未动。
   - `chrome-158-windows`：2026-12-08 用真机 Chrome 158 经 `capture-proxy` + bsk 重采 3 会话，
     `fill_profile` + `build_profile` 重建。两份 profile 的 widget 与挑战页各 1/1 过。
-  - 细节与复跑命令见 `research/03e`。镜像里的 profile 仍是旧的，要用得发下一版。
+  - 细节与复跑命令见 `research/03e`。
+  - **已发 `v0.2.2`**（2026-12-08，tag 指 `9fd5be9`，run `47979769508`，7m11s）：
+    `ghcr.io/2017fighting/cfsolve-server:0.2.2` = `:latest` = `sha256:df09e9d6…`（149.3 MiB），匿名可拉。
+    镜像内三份 profile 的 `answers.json` 都是新参考 `c9b17df3a4a35db1`（容器内核过）。
+    发版后冒烟（不挂 volume、用镜像自带的 profile）：`/` 报 `version 0.2.2`、`/health` `/ready` 200、
+    `/metrics` 9 个 `# TYPE`、代理诚实两条（`400 invalid_proxy` / `502 upstream_unreachable`）全过；
+    三个 profile 各 **3/3** 出 token（158 三次 794/816/794 字符，149 与 safari 各 794×3）。
+    真实 429 链仍未验，见 `research/03d` §5。
 
 ## Out of scope
 
