@@ -8,6 +8,10 @@ on:
   push:
     tags:
       - "v*"
+  # The upstream sync dispatches this against the tag it just pushed: a tag pushed with
+  # GITHUB_TOKEN does not start another workflow. `--ref v1.2.3` makes GITHUB_REF_NAME the
+  # tag, so the version check below runs unchanged.
+  workflow_dispatch:
 
 # GITHUB_TOKEN is enough: the package inherits the repository's visibility on first push.
 permissions:

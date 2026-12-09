@@ -43,6 +43,11 @@ _Avoid_: 在 API 字段里写 shield
 **User-Agent**。
 _Avoid_: fingerprint（仅指它的一部分）、UA 配置
 
+**reference**:
+一款 CF 构建下，探针输出名到探针的映射表；一份 **profile** 的 `answers.json` 是照某一份 reference
+录的，reference 一换，旧的 answers 全部作废。上游每次「fix for new build」就是重录一份。
+_Avoid_: 版本、构建号（那是 `cf_build`）、指纹（那是 profile 的一部分）
+
 **fetched challenge page**:
 调用方自己发出的请求撞上的 **challenge page**，连同它的 url、状态、HTML 与 `Set-Cookie`
 一并交给本仓库。它携带的挑战有时效，过期后需重新抓取。

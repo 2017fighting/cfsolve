@@ -251,9 +251,28 @@ livenessProbe:  { httpGet: { path: /health }, periodSeconds: 10 }
   siteverify 时被判低分。需要高成功率的 Turnstile 用住宅代理（在请求里传）。
 - 代理凭据永远只在请求体里，不进日志（日志只记去凭据的 `proxy_host`）。
 
+## 上游同步与自动发版
+
+`.github/workflows/sync-upstream.yml` 每天 03:17 UTC 跑一次（也可 `workflow_dispatch` 手动触发）：
+
+1. `git fetch upstream master`；`upstream/master` 已经是祖先就结束，什么都不做。
+2. `git merge` 它。`profiles/`、`src/stage2/reference.json`、`src/stage2/reference.rs` 这三个路径
+   **整份取上游**并断言与 `upstream/master` 逐字相同（它们本就是上游的文件，逐 hunk 合并会把旧
+   reference 的值掺进新 answers，而且产物仍能解析）。
+3. 这三个路径**之外**有冲突 → 停手，开一个固定标题的 issue「Upstream sync needs a human」，什么
+   都不推。那种冲突意味着上游动了库的内部实现（大改动），必须人来看。
+4. 干净且 `clippy` + `cargo test` 绿 → 推 `master`，把 patch 版号 +1（`Cargo.toml` 与
+   `Cargo.lock` 同步），推 `v*` tag，再显式触发 `release.yml`（用 `GITHUB_TOKEN` 推的 tag 不会
+   自动触发另一个 workflow）。镜像由此出现在 GHCR。
+
+因为这一步是自动的，**没有哪次发版经过联网实测**。冒烟因此从「发布前」党到「部署前」：已经发出去
+的镜像没人用过不要紧，`docs/deployment.md` 里钉的是具体版本，运行中的服务不会自己变。上线前把下面
+这份冒烟跑一遍即可。决定与实测见
+[`docs/adr/0003`](adr/0003-upstream-sync-takes-data-files-wholesale.md)。
+
 ## 发版前冒烟
 
-每次出新镜像跑一遍，**三分钟**。完整脚本在 [`docs/deploy.md` 冒烟一节](deploy.md#smoke-test-ticket-05-6)，
+换镜像（升版本）之前跑一遍，**三分钟**。完整脚本在 [`docs/deploy.md` 冒烟一节](deploy.md#smoke-test-ticket-05-6)，
 关键是这四条：
 
 ```sh

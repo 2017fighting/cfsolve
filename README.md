@@ -77,6 +77,15 @@ against a site with both a Turnstile form and a managed challenge on the same PO
 Configuration is environment only (`MAX_CONCURRENCY`, `QUEUE_LIMIT`, `CFSOLVE_SERVER_TOKEN`,
 …); the container image is 149.5 MiB. See [`docs/deployment.md`](docs/deployment.md).
 
+## Syncing upstream
+
+This is a fork of [chris124567/cfsolve](https://github.com/chris124567/cfsolve), which ships a
+"fix for new build" whenever Cloudflare rotates its challenge: a re-recorded reference plus the
+`answers` recorded against it. `.github/workflows/sync-upstream.yml` merges upstream's `master`
+daily, taking the data files (`profiles/`, `src/stage2/reference.{json,rs}`) whole from upstream,
+and publishes a patch release when the merge was clean. A conflict anywhere else stops it and
+opens an issue instead. Why, and what it costs: [`docs/adr/0003`](docs/adr/0003-upstream-sync-takes-data-files-wholesale.md).
+
 ## Command line tool
 
 ```sh

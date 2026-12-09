@@ -87,10 +87,18 @@
     `/metrics` 9 个 `# TYPE`、代理诚实两条（`400 invalid_proxy` / `502 upstream_unreachable`）全过；
     三个 profile 各 **3/3** 出 token（158 三次 794/816/794 字符，149 与 safari 各 794×3）。
     真实 429 链仍未验，见 `research/03d` §5。
+- **同步自动化与发版自动化**（2026-12-09）：本图原先只负责「推 tag → 出镜像」，同步靠人手。现在
+  两者结成一条线：`.github/workflows/sync-upstream.yml` 每日 merge `upstream/master`，数据文件
+  （`profiles/`、`src/stage2/reference.{json,rs}`）整份取上游并断言逐字相同，白名单外冲突就开 issue
+  停手；干净且 CI 绿则推 `master` → patch 版号 +1（`Cargo.toml` 与 `Cargo.lock`）→ 推 `v*` tag →
+  显式 `workflow_dispatch` 触发 `release.yml`（用 `GITHUB_TOKEN` 推的 tag 不会触发 workflow，这是
+  必须显式触发的原因）。为此 `release.yml` 增加了 `workflow_dispatch`。
+  同期删掉了两份本地 Chrome profile，只留上游的 `safari-26-ios`——理由与后果见
+  `docs/adr/0003`。既然发版自动了，冒烟从「发布前」漂到「部署前」（钉的是具体版本，运行中的部署
+  不会自己动）。
 
 ## Out of scope
 
-- **arm64**：QEMU 下编 BoringSSL 太慢；要用免费的 arm64 原生 runner 分 job 跑，是另一张票。
-- **master 每次推送都出 `:edge`**：CI 时间翻倍，暂不需要。
+- **arm64**：QEMU 下编 BoringSSL 太慢；要用免费的 arm64 原生 runner 分 job 跑，是另一张票。- **master 每次推送都出 `:edge`**：CI 时间翻倍，暂不需要。
 - **推 harbor（`harbor.16view.com.cn`）**：部署方自己决定，`anyget` remote 仍在。
 - **Helm chart / compose**：`docs/deployment.md` 的 `docker run` 与 k8s 片段已够用。
