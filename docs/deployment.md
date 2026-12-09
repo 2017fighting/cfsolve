@@ -54,7 +54,7 @@ docker build -t cfsolve-server:0.2.2 .
 ```
 /opt/cfsolve/
 ├── cfsolve-server      二进制（20 MB）
-├── profiles/           三份 profile，PROFILES_DIR 指到这里
+├── profiles/           profile 目录，PROFILES_DIR 指到这里
 ├── env                 环境变量，mode 600 —— token 在这里
 └── run.sh              supervisor 的 command：. ./env && exec ./cfsolve-server
 /etc/supervisord.d/cfsolve.conf
@@ -189,7 +189,7 @@ curl -s localhost:8080/           # 版本 + 可用 profile + 各自的 User-Age
 | `HOST` | `0.0.0.0` | — | 监听地址 |
 | `PORT` | `8080` | 1–65535 | 监听端口 |
 | `CFSOLVE_SERVER_TOKEN` | 未设 | — | Bearer 鉴权。**未设 = 不鉴权**（启动日志有 WARN）；设了则缺/错 token → `401`。`/health` `/ready` `/metrics` 不需要 |
-| `DEFAULT_PROFILE` | `chrome-158-windows` | — | 请求省略 `profile` 时用哪个。启动时校验，不合法直接拒启 |
+| `DEFAULT_PROFILE` | `safari-26-ios` | — | 请求省略 `profile` 时用哪个。启动时校验，不合法直接拒启 |
 | `MAX_CONCURRENCY` | `4` | 1–1024 | 见上 |
 | `QUEUE_LIMIT` | `32` | 0–100000 | 见上。`0` = 不排队，满了立刻 429 |
 | `QUEUE_TIMEOUT_MS` | `30000` | 0–3600000 | 见上 |

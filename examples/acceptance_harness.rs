@@ -55,10 +55,10 @@ use tokio::sync::Mutex;
 const LIONAIR: &str = "https://www.lionairthai.com/";
 /// Cloudflare's Turnstile troubleshooter, whose public test sitekey is live on the page.
 const DEBUG_PAGE: &str = "https://debug.challenges.cloudflare.com/";
-/// The profile the 2026-11-30 capture used.
-const PROFILE: &str = "chrome-158-windows";
+/// The profile the service ships: upstream's iOS Safari capture.
+const PROFILE: &str = "safari-26-ios";
 /// The User-Agent of that profile, for the requests the harness sends itself.
-const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+const PROFILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6.3 Mobile/15E148 Safari/604.1";
 /// The path of the site's form behind the token shield, on the mock.
 const VERIFY_PATH: &str = "/shield/verify";
 /// The status the mock answers the form POST with, as the capture's did.
@@ -827,10 +827,10 @@ fn random_hex(bytes: usize) -> String {
 // Live inputs from Cloudflare
 // ---------------------------------------------------------------------------------------
 
-/// A client that sends what `chrome-158-windows` sends, for the harness's own requests to
+/// A client that sends what `safari-26-ios` sends, for the harness's own requests to
 /// Cloudflare: the challenge page, the sitekey, and the check of the clearance.
 fn browser_client() -> Result<cfsolve::http::BrowserClient> {
-    cfsolve::fingerprint::Transport::read(Path::new("profiles/chrome-158-windows.json"))?
+    cfsolve::fingerprint::Transport::read(Path::new("profiles/safari-26-ios.json"))?
         .client(None, None)
 }
 
@@ -918,7 +918,7 @@ async fn read_protected(cookie_header: &str, user_agent: &str) -> Result<Reply> 
     let challenged = document.html.contains("/cdn-cgi/challenge-platform/")
         && document.html.contains("/orchestrate/");
     ensure!(
-        user_agent == CHROME_UA,
+        user_agent == PROFILE_UA,
         "the response's `user_agent` is not {PROFILE}'s"
     );
     Ok(Reply {

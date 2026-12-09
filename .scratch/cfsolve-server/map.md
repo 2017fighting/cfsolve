@@ -161,6 +161,15 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
   落地：`cf_build` 冷启动为 `null` 是**契约行为**（本副本某次 solve 走到 loader 才有值），真缺口是
   09 之前没把 loader 的 build 转给请求内的 `Observe`，修好后 `/metrics` 的
   `upstream_build_info{build}` 与 `GET /` 的 `cf_build` 一起有了真值。
+- **2026-12-09：两份 Chrome profile 删除，只留上游的 `safari-26-ios`。** 每次上游「fix for new
+  build」都换 `reference`，而 `Answers::check`（`src/stage2/replay.rs`）拿 `reference` 与编译进去的
+  `REFERENCE.digest` 逐字比，所以本地维护的 profile 每轮都要重录或手迁一次 `answers`——那正是
+  「同步很麻烦」的全部来源。落地的改动：删 `profiles/chrome-149-linux*`、`profiles/chrome-158-windows*`
+  与 `examples/migrate_answers.rs`；`DEFAULT_PROFILE` 代码默认值改 `safari-26-ios`；
+  `docs/` 与 `README.md` 里所有 profile 示例跟着改。契约没动（`profile` 仍是可选字段，
+  `GET /profiles` 仍列）。调用方要把 `CFSOLVE_PROFILE` 设成 `safari-26-ios`，否则
+  `cfsolve_client.py` 会按旧名字查不到而报 `unknown_profile`。理由与整套同步策略见
+  `docs/adr/0003-upstream-sync-takes-data-files-wholesale.md`。
 - [落地 07b：/metrics 端点与按请求 debug 产物](issues/10-task-metrics-and-debug-artifacts.md):
   `GET /metrics`（`src/server/metrics.rs`）同端口、不鉴权、手写 exposition、`text/plain; version=0.0.4`；
   九个指标里三个是**读**不是**存**——`queue_depth`/`inflight`/`cancelled_inflight` 与 `/ready` 走同一个
@@ -188,13 +197,14 @@ token、挑战页换 `cf_clearance`——**并支持把「调用方已经抓到�
   `docs/adr/0001`）。
 - **改造 `anyget-crawler-sl` 侧代码**去调用本服务：另一个 effort，本图只负责服务的形状。
 - **渲染 DOM / 截图 / 真实浏览器能力**：cfsolve 不渲染、不截图、不跑页面 JS 于 DOM 上。
-- **从零采集新的浏览器 profile**：本图只移植现成的 chrome profile（03）。
+- **从零采集新的浏览器 profile**：本图只移植现成的 chrome profile（03）。**2026-12-09 已作废**：
+  两份 Chrome profile 已删除，服务只带上游的 `safari-26-ios`，不再本地维护 profile。
 - **`sessions.*` 与服务端 cookie jar**：服务无状态（决定见 `docs/adr/0002`）。
 - **推送镜像到 harbor / CI 加 docker job**：上线运维。Dockerfile 放仓库根，镜像名与 tag 由部署方定。
   （2026-12-02 另开 effort 处理了「推 `v*` tag → GHCR」这一半，见 `.scratch/release-image/`；harbor 仍不在范围内。）
-- **profile 过期后的重新采集**：人工开浏览器跑 `capture-proxy`。用户在 `~/work/cloudflare_turnstile_solver`
-  已有可复现的采集管线（`scripts/profile-capture.sh`，157 s；外部浏览器路线见其 `docs/analysis/capture-runbook.md`），
-  是另一个 effort。本图只负责把 `Unsupported` 变成可观测信号（07b）。
+- **profile 过期后的重新采集**：**2026-12-09 已作废**——不再有本地 profile 会过期；上游每轮
+  自带重录好的 `safari-26-ios`，由自动同步吸收。人工采集管线（`~/work/cloudflare_turnstile_solver`）
+  只在将来想重新引入第二个 profile 时才用得上。
 - **同步上游 cfsolve**：上游作者已声明不再维护，本仓库即 fork。（2026-12-02 又提交了
   `74cab94 fix for new build`；同步这件事由 `.scratch/release-image/` 接手，仍然不在本图。）
 - **代发任意请求（`method`/`body`/`headers`）**：tokenfive 的 `send_py` 那种能力。cfsolve 的 `FetchedPage`

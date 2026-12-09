@@ -75,7 +75,7 @@ pub fn from_env() -> Result<Config, Invalid> {
     Ok(Config {
         host: string("HOST", "0.0.0.0"),
         port: number("PORT", 8080, 1, 65_535)? as u16,
-        default_profile: string("DEFAULT_PROFILE", "chrome-158-windows"),
+        default_profile: string("DEFAULT_PROFILE", "safari-26-ios"),
         max_concurrency: number("MAX_CONCURRENCY", 4, 1, 1_024)? as usize,
         queue_limit: number("QUEUE_LIMIT", 32, 0, 100_000)? as usize,
         queue_wait: Duration::from_millis(number("QUEUE_TIMEOUT_MS", 30_000, 0, 3_600_000)?),

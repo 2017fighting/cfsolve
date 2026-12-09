@@ -29,15 +29,13 @@ curl -s $SVC/ | jq .
   "cfsolve_version": "0.2.2",
   "cf_build": "b9d4778be3d9",
   "profiles": [
-    {"name": "chrome-158-windows", "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) … Chrome/158.0.0.0 Safari/537.36", "platform": "windows"},
-    {"name": "safari-26-ios",      "user_agent": "…iPhone…Version/26.6.3…Safari/604.1", "platform": "ios"},
-    {"name": "chrome-149-linux",   "user_agent": "…X11; Linux x86_64…Chrome/152.0.0.0…", "platform": "linux"}
+    {"name": "safari-26-ios", "user_agent": "…iPhone…Version/26.6.3…Safari/604.1", "platform": "ios"}
   ]
 }
 ```
 
 选 profile 的规则只有一条：**你随后的请求能用哪个 UA，就选哪个**。服务不做「哪个成功率高」
-的智能选择。默认（省略 `profile`）是 `chrome-158-windows`。
+的智能选择。默认（省略 `profile`）是 `safari-26-ios`。
 
 `cf_build` 是服务最近一次见到的 Cloudflare 脚本构建号；它从 `null` 变成有值是正常的
 （进程刚起还没解过）。`GET /metrics` 的 `upstream_build_info` 是同一个数。
@@ -62,12 +60,12 @@ curl -s $SVC/turnstile -H 'Content-Type: application/json' -d '{
   "page_source": "html",
   "html": "<!DOCTYPE html>…<div class=\"cf-turnstile\" data-sitekey=\"0x4AAA…\"></div>…",
   "proxy": "http://user:pass@residential:8080",
-  "profile": "chrome-158-windows"
+  "profile": "safari-26-ios"
 }'
 ```
 
 ```json
-{"token": "0.DyB…794 字节…", "profile": "chrome-158-windows",
+{"token": "0.DyB…794 字节…", "profile": "safari-26-ios",
  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) …", "proxy_host": "http://residential:8080",
  "attempts": 1, "duration_ms": 12345, "queue_wait_ms": 0, "max_timeout_applied": 60000}
 ```
@@ -118,7 +116,7 @@ curl -s $SVC/clearance -H 'Content-Type: application/json' -d '{
 {"cf_clearance": "Cq__rPZ…438 字符…",
  "cookies": [{"name": "cf_clearance", "value": "…", "domain": null, "path": "/", "expires": 1796088000, "http_only": true, "secure": true}, …],
  "cookie_header": "__cf_bm=…; cf_clearance=…",
- "profile": "chrome-158-windows", "user_agent": "…", "proxy_host": "http://residential:8080",
+ "profile": "safari-26-ios", "user_agent": "…", "proxy_host": "http://residential:8080",
  "attempts": 1, "duration_ms": 18750, …}
 ```
 
@@ -166,14 +164,14 @@ jq -n --arg url 'https://example.com/submit' \
        --rawfile html chall.html \
        --arg proxy "$PROXY" \
        --argjson cookies "$(grep -i '^set-cookie:' post.hdr | sed 's/^[Ss]et-[Cc]ookie: //' | jq -R . | jq -s .)" \
-  '{url:$url, html:$html, status:429, set_cookies:$cookies, proxy:$proxy, profile:"chrome-158-windows"}' \
+  '{url:$url, html:$html, status:429, set_cookies:$cookies, proxy:$proxy, profile:"safari-26-ios"}' \
 | curl -s $SVC/clearance/from-response -H 'Content-Type: application/json' -d @-
 ```
 
 ```json
 {"cf_clearance": "…", "cookies": […], "cookie_header": "…",
  "page": {"url": "https://example.com/submit", "status": 200, "html": "<!DOCTYPE html>…源站对那次 POST 的响应…"},
- "profile": "chrome-158-windows", "user_agent": "…", …}
+ "profile": "safari-26-ios", "user_agent": "…", …}
 ```
 
 四条规则：
@@ -252,7 +250,7 @@ import re, time, requests
 SVC = "http://cfsolve:8080"
 
 class CfSolve:
-    def __init__(self, proxy: str, profile: str = "chrome-158-windows"):
+    def __init__(self, proxy: str, profile: str = "safari-26-ios"):
         self.proxy, self.profile = proxy, profile
 
     def _post(self, path: str, **body):

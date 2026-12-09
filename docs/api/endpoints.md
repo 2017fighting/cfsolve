@@ -121,16 +121,6 @@ Rust 契约类型（见 §9），校验脚本会拿它去对 schema。
   "cf_build": "b9d4778be3d9",
   "profiles": [
     {
-      "name": "chrome-158-windows",
-      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-      "platform": "windows"
-    },
-    {
-      "name": "chrome-149-linux",
-      "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
-      "platform": "linux"
-    },
-    {
       "name": "safari-26-ios",
       "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6.3 Mobile/15E148 Safari/604.1",
       "platform": "ios"
@@ -207,7 +197,7 @@ clearance，也不带 `cf_clearance`。
   "page_source": "html",
   "html": "<!DOCTYPE html>…<div class=\"cf-turnstile\" data-sitekey=\"…\"></div>…",
   "proxy": "http://user:pass@proxy.example.com:8080",
-  "profile": "chrome-158-windows",
+  "profile": "safari-26-ios",
   "max_timeout": 90000
 }
 ```
@@ -250,7 +240,7 @@ action 与站点配置不一致，到站点 siteverify 时才失败。
 ```json
 {
   "token": "0.DyB…（794 字节，单行）",
-  "profile": "chrome-158-windows",
+  "profile": "safari-26-ios",
   "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
   "proxy_host": "http://proxy.example.com:8080",
   "attempts": 1,
@@ -336,7 +326,7 @@ siteverify 会比对），换 profile = 丢弃旧 token。
     }
   ],
   "cookie_header": "cf_clearance=kP9m…xQ2; __cf_bm=a1b2c3…",
-  "profile": "chrome-158-windows",
+  "profile": "safari-26-ios",
   "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
   "proxy_host": "direct",
   "attempts": 1,
@@ -408,7 +398,7 @@ siteverify 会比对），换 profile = 丢弃旧 token。
   ],
   "referrer_policy": "strict-origin-when-cross-origin",
   "proxy": "http://user:pass@proxy.example.com:8080",
-  "profile": "chrome-158-windows"
+  "profile": "safari-26-ios"
 }
 ```
 
@@ -484,7 +474,7 @@ siteverify 会比对），换 profile = 丢弃旧 token。
     "truncated": false,
     "html_bytes": 3557
   },
-  "profile": "chrome-158-windows",
+  "profile": "safari-26-ios",
   "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
   "proxy_host": "http://proxy.example.com:8080",
   "attempts": 1,

@@ -961,11 +961,7 @@ mod tests {
         assert_eq!(error.code, ErrorCode::UnknownProfile);
         assert_eq!(
             error.details.available_profiles,
-            Some(
-                ["chrome-149-linux", "chrome-158-windows", "safari-26-ios"]
-                    .map(String::from)
-                    .to_vec()
-            )
+            Some(["safari-26-ios"].map(String::from).to_vec())
         );
         solve.profile = None;
         let (proxy, _, name) = validate_common(&solve, &server).unwrap();

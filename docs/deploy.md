@@ -14,7 +14,7 @@
 | Image (runtime stage) | `debian:bookworm-slim` + `ca-certificates` + `libstdc++6` + binary + `profiles/` | measured |
 | Image size | **149.5 MiB** with `cfsolve-server` (156 762 030 B); the earlier `challenge`-CLI build was 147.8 MiB | measured |
 | Release binary, stripped | **20.6 MB** (`cfsolve-server`); the CLI was 19.3 MB | measured |
-| `profiles/` in image | 701 009 B, 3 profiles (`chrome-149-linux`, `chrome-158-windows`, `safari-26-ios`) | measured |
+| `profiles/` in image | 387 468 B, 1 profile (`safari-26-ios`) | measured |
 | Cold build (no cache at all) | **381 s** wall for `cfsolve-server` (322 s for the CLI build) | measured |
 | Incremental build, one line in `src/` changed | **~13–19 s** with the BuildKit cache mount; **271 s** without it | measured |
 | Fully cached rebuild (nothing changed) | < 1 s | measured |
@@ -149,7 +149,7 @@ docker run --rm \
   --cap-drop ALL \
   -e HOST=0.0.0.0 -e PORT=8080 \
   -e MAX_CONCURRENCY=4 \
-  -e DEFAULT_PROFILE=chrome-158-windows \
+  -e DEFAULT_PROFILE=safari-26-ios \
   cfsolve-server:dev
 ```
 
@@ -215,7 +215,7 @@ Names and defaults match `src/server/config.rs` (tickets 08, 10).
 | --- | --- | --- | --- | --- |
 | `HOST` | `0.0.0.0` | — | Listen address | 05 §4 |
 | `PORT` | `8080` | — | Listen port (matches `EXPOSE`) | 05 §4 |
-| `DEFAULT_PROFILE` | `chrome-158-windows` | — | Profile used when a request omits `profile`; must pass `Browser::read` + `verify` at startup, else the server refuses to start | 04a item 7, 08 (d) |
+| `DEFAULT_PROFILE` | `safari-26-ios` | — | Profile used when a request omits `profile`; must pass `Browser::read` + `verify` at startup, else the server refuses to start | 04a item 7, 08 (d) |
 | `MAX_CONCURRENCY` | `4` | solves | In-flight solves per replica; **derive from memory limit**, see above | 02 §6, 05 §4 |
 | `QUEUE_LIMIT` | `32` | requests | Bounded wait queue; beyond it → `429 queue_full` + `Retry-After` | 02 §6, 04b item 4 |
 | `SOLVE_TIMEOUT_MS` | `60000` | ms | Default per-solve timeout (request `max_timeout` overrides); clamped 35 000–180 000 | 02 §6, 04a item 8 |
@@ -235,7 +235,7 @@ into the image as `/app/profiles`; `PROFILES_DIR` exists for binaries that run o
 生产镜像的二进制链到 Debian 12 的 glibc 2.36，要求 `GLIBC_2.38` 与 `CXXABI_1.3.9`，在 CentOS 7
 （glibc 2.17、libstdc++ 4.8.5）上直接拒跑。`Dockerfile.centos7` 在同一个 Rust 工具链下换掉
 **链接**所见的 libc，产出一个 glibc 2.16 / CXXABI_1.3 封顶的二进制；2026-11-30 在 `centos:7`
-容器里实测启动、加载三份 profile、`/health` 200。
+容器里实测启动、加载 `profiles/` 里的 profile、`/health` 200。
 
 ```sh
 # 1. 构建器镜像（~3 分钟；下 CentOS 7 vault RPM + AlmaLinux 8 的 gcc-toolset-12）
@@ -341,7 +341,7 @@ for m in solve_total solve_duration_seconds queue_depth inflight cancelled_infli
 # 6. Real solve, direct, baked-in profile (retry once on upstream_unreachable: ~1/3 of connects
 #    to that origin end in unexpected EOF, see docs/usability-test-2026-11-30.md).
 SITEKEY=$(curl -sS https://debug.challenges.cloudflare.com/ | grep -o '0x4[A-Za-z0-9_-]\{20,\}' | head -1)
-post /turnstile "{\"url\":\"https://debug.challenges.cloudflare.com/\",\"sitekey\":\"$SITEKEY\",\"page_source\":\"blank\",\"proxy\":\"direct\",\"profile\":\"chrome-158-windows\"}"
+post /turnstile "{\"url\":\"https://debug.challenges.cloudflare.com/\",\"sitekey\":\"$SITEKEY\",\"page_source\":\"blank\",\"proxy\":\"direct\",\"profile\":\"safari-26-ios\"}"
 #   expect 200; token ~795 bytes starting with "1."
 #   then the solve is visible in the scrape:
 curl -sS $H/metrics | grep -E '^solve_total\{kind="turnstile",outcome="ok"\}|^solve_duration_seconds_count\{kind="turnstile"\}'

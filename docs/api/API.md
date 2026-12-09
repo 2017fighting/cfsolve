@@ -137,16 +137,6 @@ Rust 契约类型，校验脚本会拿它去对 schema。
   "cf_build": "b9d4778be3d9",
   "profiles": [
     {
-      "name": "chrome-158-windows",
-      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-      "platform": "windows"
-    },
-    {
-      "name": "chrome-149-linux",
-      "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
-      "platform": "linux"
-    },
-    {
       "name": "safari-26-ios",
       "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6.3 Mobile/15E148 Safari/604.1",
       "platform": "ios"
@@ -249,7 +239,7 @@ clearance，也不带 `cf_clearance`。
   "page_source": "html",
   "html": "<!DOCTYPE html>…<div class=\"cf-turnstile\" data-sitekey=\"…\"></div>…",
   "proxy": "http://user:pass@proxy.example.com:8080",
-  "profile": "chrome-158-windows",
+  "profile": "safari-26-ios",
   "max_timeout": 90000
 }
 ```
@@ -303,7 +293,7 @@ action 与站点配置不一致，到站点 siteverify 时才失败。
 ```json
 {
   "token": "0.DyB…（794 字节，单行）",
-  "profile": "chrome-158-windows",
+  "profile": "safari-26-ios",
   "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
   "proxy_host": "http://proxy.example.com:8080",
   "attempts": 1,
@@ -390,7 +380,7 @@ siteverify 会比对），换 profile = 丢弃旧 token。
     }
   ],
   "cookie_header": "cf_clearance=kP9m…xQ2; __cf_bm=a1b2c3…",
-  "profile": "chrome-158-windows",
+  "profile": "safari-26-ios",
   "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
   "proxy_host": "direct",
   "attempts": 1,
@@ -467,7 +457,7 @@ GET 触发（403）还是 POST 触发（429）都收——端点不在乎你是�
   ],
   "referrer_policy": "strict-origin-when-cross-origin",
   "proxy": "http://user:pass@proxy.example.com:8080",
-  "profile": "chrome-158-windows"
+  "profile": "safari-26-ios"
 }
 ```
 
@@ -543,7 +533,7 @@ GET 触发（403）还是 POST 触发（429）都收——端点不在乎你是�
     "truncated": false,
     "html_bytes": 3557
   },
-  "profile": "chrome-158-windows",
+  "profile": "safari-26-ios",
   "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
   "proxy_host": "http://proxy.example.com:8080",
   "attempts": 1,
@@ -998,7 +988,7 @@ CF 的挑战流程里，重跑无害；它之后紧接着就是替调用方 `POS
 | --- | --- | --- |
 | `HOST` | `0.0.0.0` | 监听地址（IP） |
 | `PORT` | `8080` | 监听端口 |
-| `DEFAULT_PROFILE` | `chrome-158-windows` | 请求省略 `profile` 时用的名字；必须是启动时加载成功的内置 profile |
+| `DEFAULT_PROFILE` | `safari-26-ios` | 请求省略 `profile` 时用的名字；必须是启动时加载成功的内置 profile |
 | `MAX_CONCURRENCY` | `4` | 同时在跑的 solve 上限（§14） |
 | `QUEUE_LIMIT` | `32` | 在等槽位的请求上限（§14） |
 | `QUEUE_TIMEOUT_MS` | `30000` | 排队预算（§14），clamp 0–3 600 000 |

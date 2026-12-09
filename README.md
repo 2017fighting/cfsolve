@@ -17,23 +17,22 @@ fetch or the HTML of the page.
 
 ## Browser profiles
 
-cfsolve impersonates a specific browser, described by a profile file. Three are
-included:
+cfsolve impersonates a specific browser, described by a profile file. One is
+included, and it comes from upstream:
 
 | Profile | User-Agent it sends | Source |
 | --- | --- | --- |
-| `profiles/safari-26-ios.json` | Safari 26.6.3 on iPhone | Upstream cfsolve. |
-| `profiles/chrome-158-windows.json` | Chrome 158 on Windows | Self-captured 2026-12-08 from a real Chrome 158 through `capture-proxy`; its Turnstile token has been accepted by siteverify. |
-| `profiles/chrome-149-linux.json` | Chrome 152 on Linux | The [cfsolve-python](https://github.com/iqbalmh18/cfsolve-python) fork, MIT; its recorded answers are rebased onto this build's reference. |
+| `profiles/safari-26-ios.json` | Safari 26.6.3 on iPhone | Upstream cfsolve, re-recorded by upstream on every challenge build. |
 
 Each profile fixes one User-Agent, and a `cf_clearance` cookie is only accepted
-from the same IP address and User-Agent. Pick the profile that matches the
-requests you will send afterwards, and use its User-Agent verbatim.
+from the same IP address and User-Agent. Use its User-Agent verbatim for the
+requests you send afterwards.
 
-`chrome-158-windows` has two things to know. Its transport emulates `chrome_149`,
-since that is the newest ClientHello the engine ships, while its User-Agent and
-`sec-ch-ua` headers say 158. Its `challenge_page_answers` names the same file as
-`answers`, so a challenge-page solve reuses its widget answers.
+This fork used to carry two Chrome profiles of its own. They are gone: a profile
+is only valid against the reference it was recorded on, so every upstream "fix
+for new build" invalidated both of them and forced a re-capture or a hand
+migration of their recorded answers. Shipping only upstream's profile makes the
+sync mechanical. See `docs/adr/0003-upstream-sync-takes-data-files-wholesale.md`.
 
 Each profile references recorded responses to the challenge's browser checks,
 stored as JSON in a directory. Keep each profile with its directory when you
@@ -67,7 +66,7 @@ PORT=8080 ./target/release/cfsolve-server
 curl -s localhost:8080/ | jq '.profiles[].name'
 curl -s localhost:8080/turnstile -H 'Content-Type: application/json' -d '{
   "url": "https://example.com/login", "page_source": "blank", "sitekey": "0x4AAA…",
-  "proxy": "direct", "profile": "chrome-158-windows"}' | jq -r .token
+  "proxy": "direct", "profile": "safari-26-ios"}' | jq -r .token
 ```
 
 `/clearance/from-response` is the one to know about: hand it a `429` or `403` challenge

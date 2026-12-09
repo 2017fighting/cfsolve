@@ -4,7 +4,7 @@
 //! access, so a profile that loads here is one a solve can start from. Whether Cloudflare still
 //! accepts its answers is a live question this example does not touch.
 //!
-//! `cargo run --example profile_check -- profiles/safari-26-ios.json profiles/chrome-158-windows.json`
+//! `cargo run --example profile_check -- profiles/safari-26-ios.json`
 
 use std::path::Path;
 use std::{env, fs};

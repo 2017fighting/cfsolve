@@ -738,7 +738,7 @@ mod tests {
         assert_eq!(json["error"]["code"], "unknown_profile");
         assert_eq!(
             json["error"]["details"]["available_profiles"],
-            serde_json::json!(["chrome-149-linux", "chrome-158-windows", "safari-26-ios"])
+            serde_json::json!(["safari-26-ios"])
         );
         // A misspelled field is refused rather than ignored.
         let (status, json) = body_json(
@@ -782,15 +782,15 @@ mod tests {
         assert_eq!(json["cfsolve_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(json["cf_build"], serde_json::Value::Null);
         let profiles = json["profiles"].as_array().unwrap();
-        assert_eq!(profiles.len(), 3);
-        assert_eq!(profiles[1]["name"], "chrome-158-windows");
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0]["name"], "safari-26-ios");
         assert!(
-            profiles[1]["user_agent"]
+            profiles[0]["user_agent"]
                 .as_str()
                 .unwrap()
-                .starts_with("Mozilla/5.0 (Windows")
+                .starts_with("Mozilla/5.0 (iPhone")
         );
-        assert_eq!(profiles[1]["platform"], "windows");
+        assert_eq!(profiles[0]["platform"], "ios");
         let (status, json) = body_json(
             router(Arc::clone(&server))
                 .oneshot(HttpRequest::get("/health").body(Body::empty()).unwrap())
@@ -809,7 +809,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["ready"], true);
-        assert_eq!(json["profiles_loaded"], 3);
+        assert_eq!(json["profiles_loaded"], 1);
         assert_eq!(json["queue_depth"], 0);
         assert_eq!(json["inflight"], 0);
     }
