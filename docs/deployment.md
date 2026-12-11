@@ -21,9 +21,11 @@ docker pull ghcr.io/2017fighting/cfsolve-server:0.2.3      # 与 git tag v0.2.3 
 docker pull ghcr.io/2017fighting/cfsolve-server:latest    # 最近一次正式版（预发布版不打 latest）
 ```
 
-只发布 `linux/amd64`。发版流程：把 `Cargo.toml` 的 `version` 改成目标版本（`Cargo.lock` 同步），
-提交到 master，然后 `git tag v<version> && git push origin v<version>`——tag 必须与 `Cargo.toml`
-的版本**逐字相等**，否则 workflow 直接失败，不出镜像。
+只发布 `linux/amd64`。发版流程：`scripts/bump_version.py <version>` 一次改好 `Cargo.toml`、
+`Cargo.lock` 和 docs 里引用的版本号（同一份清单，见脚本），提交到 master，然后
+`git tag v<version> && git push origin v<version>`——tag 必须与 `Cargo.toml` 的版本**逐字相等**，
+否则 workflow 直接失败，不出镜像。发版后（可选）抽查镜像内 `profiles/*/answers.json` 的 `reference`
+等于二进制编译进来的 `REFERENCE.digest`。
 
 也可以本地构建：
 
@@ -261,9 +263,9 @@ livenessProbe:  { httpGet: { path: /health }, periodSeconds: 10 }
    reference 的值掺进新 answers，而且产物仍能解析）。
 3. 这三个路径**之外**有冲突 → 停手，开一个固定标题的 issue「Upstream sync needs a human」，什么
    都不推。那种冲突意味着上游动了库的内部实现（大改动），必须人来看。
-4. 干净且 `clippy` + `cargo test` 绿 → 推 `master`，把 patch 版号 +1（`Cargo.toml` 与
-   `Cargo.lock` 同步），推 `v*` tag，再显式触发 `release.yml`（用 `GITHUB_TOKEN` 推的 tag 不会
-   自动触发另一个 workflow）。镜像由此出现在 GHCR。
+4. 干净且 `clippy` + `cargo test` 绿 → 推 `master`，用 `scripts/bump_version.py` 把 patch 版号 +1
+   （`Cargo.toml`、`Cargo.lock` 和 docs 一起），推 `v*` tag，再显式触发 `release.yml`（用
+   `GITHUB_TOKEN` 推的 tag 不会自动触发另一个 workflow）。镜像由此出现在 GHCR。
 
 因为这一步是自动的，**没有哪次发版经过联网实测**。冒烟因此从「发布前」党到「部署前」：已经发出去
 的镜像没人用过不要紧，`docs/deployment.md` 里钉的是具体版本，运行中的服务不会自己变。上线前把下面
