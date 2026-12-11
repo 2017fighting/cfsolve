@@ -6,4 +6,5 @@
 # capture-proxy's default CA (with its private key) and capture directories.
 /proxy-ca/
 /captures/
-*.sh
+# Throwaway shell scripts at the repo root; scripts/ and deploy/ hold real ones.
+/*.sh
