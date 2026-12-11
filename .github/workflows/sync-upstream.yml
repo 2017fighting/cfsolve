@@ -126,22 +126,47 @@ jobs:
           ' "$current")"
 
           # release.yml requires the tag to equal Cargo.toml character for character,
-          # and CI runs `--locked`, so Cargo.lock's own stanza has to move with it.
+          # and CI runs `--locked`, so Cargo.lock's own stanza has to move with it. The
+          # docs quote the version in examples and in the deploy pin; the manual releases
+          # (0.2.0, 0.2.1, 0.2.2) always moved them with Cargo.toml, so this does too.
           python3 - "$current" "$next" <<'PY'
-          import pathlib, sys
+          import pathlib, re, sys
           old, new = sys.argv[1], sys.argv[2]
+
           manifest = pathlib.Path("Cargo.toml")
           text = manifest.read_text()
           assert f'version = "{old}"' in text, f"Cargo.toml has no version {old}"
           manifest.write_text(text.replace(f'version = "{old}"', f'version = "{new}"', 1))
+
           lock = pathlib.Path("Cargo.lock")
           text = lock.read_text()
           block = f'name = "cfsolve"\nversion = "{old}"'
           assert block in text, f"Cargo.lock has no cfsolve {old}"
           lock.write_text(text.replace(block, f'name = "cfsolve"\nversion = "{new}"', 1))
+
+          # Only whole version tokens move, so a longer dotted number (10.2.2, 0.2.20)
+          # is left alone while `v0.2.2` and `cfsolve-server:0.2.2` still match.
+          docs = [
+              "docs/api/API.md",
+              "docs/api/endpoints.md",
+              "docs/api/errors-and-backpressure.md",
+              "docs/client-guide.md",
+              "docs/deploy.md",
+              "docs/deployment.md",
+          ]
+          token = re.compile(r"(?<![\d.])" + re.escape(old) + r"(?![\d.])")
+          bumped = 0
+          for name in docs:
+              path = pathlib.Path(name)
+              text = path.read_text()
+              text, n = token.subn(new, text)
+              if n:
+                  path.write_text(text)
+                  bumped += n
+          assert bumped, f"no docs file mentions version {old}"
           PY
 
-          git add Cargo.toml Cargo.lock
+          git add Cargo.toml Cargo.lock docs/api/API.md docs/api/endpoints.md docs/api/errors-and-backpressure.md docs/client-guide.md docs/deploy.md docs/deployment.md
           git commit -m "release: ${next}"
           git tag "v${next}"
           git push origin HEAD:master
