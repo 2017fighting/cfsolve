@@ -97,6 +97,31 @@
   `docs/adr/0003`。既然发版自动了，冒烟从「发布前」漂到「部署前」（钉的是具体版本，运行中的部署
   不会自己动）。
 
+- **同步上游 `dc1d6b2 fix for new build`，发 `v0.2.3`**（2026-12-11）：daily sync 第一次遇到
+  「白名单外冲突」——`README.md`（上游在同位置新增 `## Sponsor` 区块，本仓库同位置放的是文档入口表）。
+  上游在这 24 小时里其实轮换了**两轮** reference：`96f0a99` 的 `ca7c928c5bfd84cc` 当时没发版，
+  `dc1d6b2` 又把它换到 **`f60d35ea941bf6cb`**；本次一次追上。
+  - 冲突解决：README 两段都留（文档入口表在前，赞助区块按上游逐字，`sponsor.png` 也是上游的）；
+    数据文件照旧整份取上游并断言逐字相同。逐行核过：合并结果减去上游那两处 `update README` 的改动
+    与本仓库原 README 逐字相同，没有丢本地内容。
+  - 复跑：`cargo test --all-features --locked` **366 过**、`cargo clippy … -D warnings` 干净、
+    `check_api_docs` 报 `API documents match the contract`。
+  - **实测当前构建**：`api.js build` 已换到 **`9bc446e81c12`**（v0.2.2 时是 `8eb8d769d22a`）。
+    合并后的 reference 在本地二进制上跑 `acceptance_harness canary`：widget 与挑战页各 **2/2**
+    通过（4/4 出 token）。
+  - **已发 `v0.2.3`**（2026-12-11，tag 指 `0dadc84`，run `48703592630`，8m50s）：
+    `ghcr.io/2017fighting/cfsolve-server:0.2.3` = `:latest` =
+    `sha256:1f0741243ebcab52675ceea02f80736a9629d620609873dba02acb31f0cc30be`，匿名可拉。
+    拉镜像复跑（不挂 volume、用镜像自带 profile，`answers.json` 的 reference 是 `f60d35ea941bf6cb`）：
+    `/` 报 `version 0.2.3`、`widget` 与挑战页各 **1/1** 出 token、
+    `upstream_build_info{build="9bc446e81c12"}` —— 发布物本身对当前构建可解。
+  - **窗户纸**：这次失败的根因不在冲突本身，而在 workflow 的「开 issue」那步：仓库当时**禁用了 Issues**，
+    `gh issue create` 被 GitHub 拒绝，于是 run 以红色收尾、也没留下任何 issue。用户已启用 Issues；
+    之后的自动 sync 若再冲突，会按设计开/更新那条固定标题的 issue。
+  - 另发现：`sync-upstream.yml` 的 release 步骤只 bump `Cargo.toml`/`Cargo.lock`，而手动发版历史
+    （0.2.0/0.2.1/0.2.2）还同步了 6 份 docs 里的版本号。本次手动补上；workflow 下次自动发版会漏，
+    留作后续小修（不阻塞这条线）。
+
 ## Out of scope
 
 - **arm64**：QEMU 下编 BoringSSL 太慢；要用免费的 arm64 原生 runner 分 job 跑，是另一张票。- **master 每次推送都出 `:edge`**：CI 时间翻倍，暂不需要。
