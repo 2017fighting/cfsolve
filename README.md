@@ -5,7 +5,7 @@ Turnstile widgets and challenge pages without a headless browser. They return a 
 token for widgets or a `cf_clearance` cookie for challenge pages.
 
 Turnstile widgets can be solved using the page URL, the sitekey, and optionally the
-page's HTML (this should not be required in most cases).  Challenge pages require a direct
+page's HTML (this should not be required in most cases). Challenge pages require a direct
 fetch or the HTML of the page.
 
 | You want… | Read |
@@ -14,6 +14,12 @@ fetch or the HTML of the page.
 | To **call** it from a crawler | [`docs/client-guide.md`](docs/client-guide.md) |
 | The exact API contract | [`docs/api/API.md`](docs/api/API.md) + [`docs/api/openapi.yaml`](docs/api/openapi.yaml) |
 | How the image is built, with measurements | [`docs/deploy.md`](docs/deploy.md) |
+
+## Sponsor
+
+[![SwiftProxy](sponsor.png)](https://www.swiftproxy.net/?ref=cfsolve)
+
+[Swiftproxy](https://www.swiftproxy.net/?ref=cfsolve) offers 90M+ clean residential IPs across 220+ locations worldwide, with rotating and static residential proxies for cross-region web access, network testing, and location-specific tasks. Supports HTTP(S), SOCKS5, and flexible geo-targeting. Free testing available, with 10% off using code PROXY90.
 
 ## Browser profiles
 
@@ -39,7 +45,7 @@ stored as JSON in a directory. Keep each profile with its directory when you
 copy. Producing these files requires some manual (or AI) effort though it can
 be greatly aided by solving challenges in a real web browser with the proxy
 set to the address of a running `capture-proxy`, which records the decoded
-payloads sent to Cloudflare.  Currently only Safari and Chrome(ium) profile
+payloads sent to Cloudflare. Currently only Safari and Chrome(ium) profile
 types are supported.
 
 ## Building
@@ -264,7 +270,7 @@ and `#[non_exhaustive]`, so match them as `Error::NotChallenged { .. }`.
 
 ## Contributions (new policy as of 2026-11-07)
 
-Thank you to everyone who has contributed via pull requests.  Unfortunately, there has been a very large volume of them, which I lack the time to meaningfully review.  For that reason I would encourage you to fork the project instead.  I will not be maintaining this a few weeks from now, so forking will become necessary regardless.  If you think an exception should be made in the mean time, please email me.
+Thank you to everyone who has contributed via pull requests. Unfortunately, there has been a very large volume of them, which I lack the time to meaningfully review. For that reason I would encourage you to fork the project instead. If you think an exception should be made in the mean time, please email me.
 
 ## License
 
