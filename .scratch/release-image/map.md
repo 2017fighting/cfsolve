@@ -118,9 +118,11 @@
   - **窗户纸**：这次失败的根因不在冲突本身，而在 workflow 的「开 issue」那步：仓库当时**禁用了 Issues**，
     `gh issue create` 被 GitHub 拒绝，于是 run 以红色收尾、也没留下任何 issue。用户已启用 Issues；
     之后的自动 sync 若再冲突，会按设计开/更新那条固定标题的 issue。
-  - 另发现：`sync-upstream.yml` 的 release 步骤只 bump `Cargo.toml`/`Cargo.lock`，而手动发版历史
-    （0.2.0/0.2.1/0.2.2）还同步了 6 份 docs 里的版本号。本次手动补上；workflow 下次自动发版会漏，
-    留作后续小修（不阻塞这条线）。
+  - 另发现并已修：`sync-upstream.yml` 的 release 步骤原先只 bump `Cargo.toml`/`Cargo.lock`，而手动发版
+    历史（0.2.0/0.2.1/0.2.2）还同步了 6 份 docs 里的版本号。这次手动补上后，release 步骤也改成整
+    token 改写这 6 份 docs（跳过 `10.2.2`、`0.2.20` 这类更长的点号数字，仍命中 `v0.2.2` 与
+    `cfsolve-server:0.2.2`）。把脚本抽出来跑在发版前的树上，逐字节复现了这次 0.2.3 的手动发版；
+    `actionlint` 干净（commit `8b5799d`）。
 
 ## Out of scope
 
