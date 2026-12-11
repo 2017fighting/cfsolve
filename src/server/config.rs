@@ -83,9 +83,8 @@ pub fn from_env() -> Result<Config, Invalid> {
         log_level: log_level("LOG_LEVEL", "info")?,
         debug_artifacts_dir: artifacts_dir("DEBUG_ARTIFACTS_DIR")?,
         debug_artifacts_keep: number("DEBUG_ARTIFACTS_KEEP", 20, 1, 1_000)? as usize,
-        profiles_dir: artifacts_dir("PROFILES_DIR")?.unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("profiles")
-        }),
+        profiles_dir: artifacts_dir("PROFILES_DIR")?
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("profiles")),
         token: match token {
             Token::Unset => {
                 tracing::warn!("CFSOLVE_SERVER_TOKEN unset; the API is open");
@@ -295,8 +294,11 @@ mod tests {
     /// A binary copied off the build tree (the CentOS 7 build) names its profiles directory.
     #[test]
     fn profiles_dir_follows_the_environment() {
-        let config = with_vars(&[("PROFILES_DIR", Some(" /opt/cfsolve/profiles "))], from_env)
-            .unwrap();
+        let config = with_vars(
+            &[("PROFILES_DIR", Some(" /opt/cfsolve/profiles "))],
+            from_env,
+        )
+        .unwrap();
         assert_eq!(config.profiles_dir, PathBuf::from("/opt/cfsolve/profiles"));
         for blank in ["", "  "] {
             let config = with_vars(&[("PROFILES_DIR", Some(blank))], from_env).unwrap();

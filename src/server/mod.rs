@@ -414,8 +414,7 @@ mod tests {
             token: None,
             debug_artifacts_dir: None,
             debug_artifacts_keep: 20,
-            profiles_dir: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("profiles"),
+            profiles_dir: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles"),
         }
     }
 
