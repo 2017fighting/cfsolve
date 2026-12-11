@@ -25,8 +25,8 @@ curl -s $SVC/ | jq .
 
 ```json
 {
-  "version": "0.2.2",
-  "cfsolve_version": "0.2.2",
+  "version": "0.2.3",
+  "cfsolve_version": "0.2.3",
   "cf_build": "b9d4778be3d9",
   "profiles": [
     {"name": "safari-26-ios", "user_agent": "…iPhone…Version/26.6.3…Safari/604.1", "platform": "ios"}

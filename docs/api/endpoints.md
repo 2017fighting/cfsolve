@@ -116,8 +116,8 @@ Rust 契约类型（见 §9），校验脚本会拿它去对 schema。
 <!-- schema: IndexResponse -->
 ```json
 {
-  "version": "0.2.2",
-  "cfsolve_version": "0.2.2",
+  "version": "0.2.3",
+  "cfsolve_version": "0.2.3",
   "cf_build": "b9d4778be3d9",
   "profiles": [
     {
