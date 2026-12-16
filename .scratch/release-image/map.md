@@ -123,6 +123,22 @@
     token 改写这 6 份 docs（跳过 `10.2.2`、`0.2.20` 这类更长的点号数字，仍命中 `v0.2.2` 与
     `cfsolve-server:0.2.2`）。把脚本抽出来跑在发版前的树上，逐字节复现了这次 0.2.3 的手动发版；
     `actionlint` 干净（commit `8b5799d`）。
+- **同步上游 `044267b performance improvement`，发 `v0.2.4`**（2026-12-16）：daily sync 停在 issue #1，
+  白名单外冲突只有 `Cargo.lock`——上游新增 `mimalloc`，与本仓库新增的 `mime` 在相邻位置冲突。
+  - 冲突解决：两份 `[[package]]` 都留（按名字排序 `mime` 在前、`mimalloc` 在后）；
+    `cargo metadata --locked` 通过，数据文件照旧整份取上游并断言与 `upstream/master` 逐字相同
+    （reference 仍是 `f60d35ea941bf6cb`）。
+  - 复跑：`cargo test --all-features --locked` **369 过**、`cargo clippy --all-targets --all-features
+    --locked -- -D warnings` 干净、`scripts/check.sh` 全绿（`API documents match the contract`）。
+  - 合并提交 `bc9f3e4`，release 提交 `0007bb7`，tag `v0.2.4`。
+  - **已发 `v0.2.4`**（2026-12-16，run `49700733678`，28s，命中 GHA 缓存）：
+    `ghcr.io/2017fighting/cfsolve-server:0.2.4` = `:latest` =
+    `sha256:066fae452876c1d464b8c68d19ae8f67fbe8ee4e46dc213a6d77372024406570`，匿名可拉。
+    拉镜像冒烟（不挂 volume、用镜像自带 profile）：`/` 报 `version 0.2.4`、`/health` ok、
+    `/ready` `profiles_loaded: 1`、`/metrics` 9 个 `# TYPE`、`answers.json` 的 reference 是
+    `f60d35ea941bf6cb`；widget（blank + CF test sitekey）与挑战页（`www.lionairthai.com`，
+    `direct`）各 **1/1** 出 token / cf_clearance；`upstream_build_info{build="9bc446e81c12"}`。
+  - issue #1 已留言并关闭；下一次 daily sync 见 `upstream/master` 已是祖先即静默。
 
 ## Out of scope
 
